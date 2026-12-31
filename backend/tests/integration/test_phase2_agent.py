@@ -57,6 +57,38 @@ async def _wait_for_task(
     raise AssertionError(f"Task {task_id} did not reach {statuses}; last={body}")
 
 
+async def _wait_for_final_message(
+    h: Any, conversation_id: str, *, timeout: float = 5.0
+) -> dict[str, Any]:
+    """Wait for the background final task message (task_final: true).
+
+    A task reaches its terminal status a moment before the orchestrator
+    appends and publishes the final assistant message, so tests that inspect
+    the transcript must wait for the message itself, not only the task row.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    messages: list[dict[str, Any]] = []
+    while loop.time() < deadline:
+        response = await h.client.get(
+            f"/api/v1/conversations/{conversation_id}", headers=AUTH
+        )
+        assert response.status_code == 200
+        messages = response.json()["messages"]
+        finals = [
+            message
+            for message in messages
+            if message["role"] == "assistant"
+            and (message.get("delivery") or {}).get("task_final") is True
+        ]
+        if finals:
+            return finals[-1]
+        await asyncio.sleep(0.02)
+    raise AssertionError(
+        f"No final task message arrived; last={messages[-1] if messages else None}"
+    )
+
+
 async def _wait_for_presence(h: Any, state: str, *, timeout: float = 5.0) -> dict[str, Any]:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
@@ -731,6 +763,7 @@ async def test_destructive_action_waits_for_approval_and_executes_after_approval
         assert len(trashed) == 1
         assert trashed[0].read_text(encoding="utf-8") == "important notes"
 
+        await _wait_for_final_message(h, conversation["id"])
         conversation_detail = (
             await h.client.get(f"/api/v1/conversations/{conversation['id']}", headers=AUTH)
         ).json()
@@ -1066,10 +1099,7 @@ async def test_crash_recovery_marks_recovering_and_resumes_idempotent_step_safel
         tool_calls = await services.tasks.list_tool_calls(step_id=step["id"])
         assert [call["status"] for call in tool_calls] == ["interrupted", "executed"]
 
-        conversation_detail = (
-            await h2.client.get(f"/api/v1/conversations/{recovered.conversation_id}", headers=AUTH)
-        ).json()
-        final_message = conversation_detail["messages"][-1]
+        final_message = await _wait_for_final_message(h2, recovered.conversation_id)
         assert final_message["delivery"]["task_final"] is True
         assert final_message["delivery"]["task_status"] == "completed"
         assert "Done." in final_message["content"]
@@ -1153,10 +1183,7 @@ async def test_crash_recovery_marks_non_idempotent_unknown_outcome_uncertain_and
         assert verifications[0]["verdict"] == "failed"
         assert json.loads(verifications[0]["evidence_json"])["recovery"] is True
 
-        conversation_detail = (
-            await h2.client.get(f"/api/v1/conversations/{task.conversation_id}", headers=AUTH)
-        ).json()
-        final_message = conversation_detail["messages"][-1]
+        final_message = await _wait_for_final_message(h2, task.conversation_id)
         assert final_message["delivery"]["task_final"] is True
         assert final_message["delivery"]["task_status"] == "blocked"
         assert "UNCERTAIN_STEP_REQUIRES_REVIEW" in final_message["content"]
@@ -1340,9 +1367,9 @@ async def test_pause_stops_between_steps_and_resume_continues(
         assert final["tool_calls_used"] == 2
         assert [step["status"] for step in final["plan"]["steps"]] == ["verified", "verified"]
 
-        detail = await h.wait_for_turn(conversation["id"], accepted["turn_id"])
-        assert detail["messages"][-1]["delivery"]["task_status"] == "completed"
-        assert detail["messages"][-1]["delivery"]["task_final"] is True
+        final_message = await _wait_for_final_message(h, conversation["id"])
+        assert final_message["delivery"]["task_status"] == "completed"
+        assert final_message["delivery"]["task_final"] is True
 
         all_checkpoints = await h.app.state.services.tasks.list_checkpoints(task_id)
         reasons = [item["reason"] for item in all_checkpoints]
@@ -1440,8 +1467,7 @@ async def test_cancel_stops_remaining_steps_and_never_runs_them(
         ]
         assert cancelled_detail["plan"]["status"] == "failed"
 
-        detail = await h.wait_for_turn(conversation["id"], accepted["turn_id"])
-        final_message = detail["messages"][-1]
+        final_message = await _wait_for_final_message(h, conversation["id"])
         assert final_message["delivery"]["task_status"] == "cancelled"
         assert final_message["delivery"]["task_final"] is True
         assert final_message["role"] == "assistant"
@@ -1559,6 +1585,7 @@ async def test_restart_after_approval_granted_executes_once_without_reasking(
         assert actions.count("approval.requested") == 1
         assert "tool_call.executed" in actions
 
+        final_message = await _wait_for_final_message(h2, conversation["id"])
         detail = (
             await h2.client.get(f"/api/v1/conversations/{conversation['id']}", headers=AUTH)
         ).json()
@@ -1569,7 +1596,7 @@ async def test_restart_after_approval_granted_executes_once_without_reasking(
             and message["delivery"].get("task_final") is True
         ]
         assert len(final_messages) == 1
-        assert final_messages[0]["delivery"]["task_status"] == "completed"
+        assert final_message["delivery"]["task_status"] == "completed"
         await _assert_audit_ok(h2)
 
 
@@ -1609,10 +1636,7 @@ async def test_restart_while_awaiting_approval_with_changed_action_blocks(
             json={"decision": "approved"},
         )
         assert decision.status_code == 409
-        detail = (
-            await h2.client.get(f"/api/v1/conversations/{conversation['id']}", headers=AUTH)
-        ).json()
-        final_message = detail["messages"][-1]
+        final_message = await _wait_for_final_message(h2, conversation["id"])
         assert final_message["delivery"]["task_final"] is True
         assert final_message["delivery"]["task_status"] == "blocked"
         actions = await _audit_actions(h2)

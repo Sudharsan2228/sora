@@ -294,8 +294,23 @@ async def test_plan_messages_describe_skills_and_feedback(tmp_path: Path) -> Non
         assert "At most 4 steps" in messages[0].content
         assert "Create a file" in messages[1].content
         assert "VERIFICATION_FAILED" in messages[1].content
+        # The prompt spells out the exact outcome object and strict argument
+        # rules; a small local model otherwise omits required fields.
+        system = messages[0].content
+        assert '"expected_outcome" is an object' in system
+        assert '"type": "<one of the skill\'s supported_outcomes>"' in system
+        assert '"path": "<the step\'s workspace-relative path>"' in system
+        assert "must NOT contain any property that is not in the schema" in system
     finally:
         await db.close()
+
+
+def test_plan_schema_describes_arguments_and_expected_outcome() -> None:
+    schema = PlanDraft.model_json_schema()
+    step_properties = schema["$defs"]["PlanStepDraft"]["properties"]
+    assert "input_schema" in step_properties["arguments"]["description"]
+    assert "supported_outcomes" in step_properties["expected_outcome"]["description"]
+    assert "file_contains" in step_properties["expected_outcome"]["description"]
 
 
 async def test_planner_passes_schema_and_invokes_budget_hook(tmp_path: Path) -> None:

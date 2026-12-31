@@ -1,7 +1,8 @@
 # SORA — Development Status
 
 _Last verified: 2026-12-31 (Windows 11 development machine, Rust 1.101, Node 24,
-Python 3.13, Ollama 0.40.26 with `qwen3.5:4b` and `qwen3.5:9b` installed)._
+Python 3.13, Ollama 0.40.26 with `qwen3.5:4b` and `qwen3.5:9b` installed; voice
+environment: Python 3.12, Torch 2.9.1+cu130, RTX 3050 6 GB Laptop GPU)._
 
 This document records what is actually implemented and verified versus what
 is only a contract or not started. Nothing here is claimed as working without
@@ -9,58 +10,300 @@ a test, a build or a recorded smoke check.
 
 ## Phase status
 
+| Phase | Status | Evidence |
+| --- | --- | --- |
+| 0. Architecture | Baseline (`docs/MASTER_PLAN.md`) | — |
+| 1. Core Foundation | Complete | Backend + frontend tests, real-model gate, native shell, frozen sidecar, installer smoke (below) |
+| V0. Voice Feasibility Spike | Complete (spike only) | `docs/benchmarks/voice-v0-benchmark.md`; voice tests 35 passed / 4 skipped |
+| **2. Agent Intelligence & Safety Kernel** | **Complete** | 61 Phase-2 tests; full backend suite 145 passed / 1 skipped; desktop 88 passed; Phase-2 real-model gate passes on the frozen core |
+| 3. Voice MVP | Not started | Phase V0 only; no live worker, playback, wake word or barge-in |
+| 4+. Windows control, memory, dynamic skills, hardening, packaging acceptance | Not started | Phase 2 skills are workspace filesystem skills only |
+
+### Area status
+
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Backend core (API, conversation engine, inference adapter, SQLite, auth) | Implemented, tested | `backend/tests` — 85 passing |
+| Backend core (API, conversation engine, inference adapter, SQLite, auth) | Implemented, tested | `backend/tests` — 145 passing, 1 skipped |
 | Presence state machine + `agent.state` events + WS snapshot | Implemented, tested | unit + integration tests |
-| Island UI (all surfaces) | Implemented, tested in jsdom | `desktop` vitest suite — 82 passing |
-| Native Tauri shell (transparent island window, tray, shortcut, autostart, managed core) | Implemented; compiles | `cargo build` + release/installer build (see below) |
-| Frozen core sidecar (`sora-core.exe`) | Built and smoke-tested | health 200, 401 without token, conversation create |
-| Windows release shell (`SORA.exe`) | Built and runtime smoke-tested | bundled sidecar spawns, webview boots, crash recovery, graceful shutdown |
-| Windows installer (`SORA_Setup.exe`) | Built, silent-install and uninstall tested; data preserved | see “Installer verification” |
-| Real Ollama model contract gate | **Passed** (2026-12-31) | `scripts\real-model-gate.py` — see verification log |
-| Voice capture / wake word / playback | **Not implemented** | Phase 2+ |
-| Task engine, approvals, execution, verification | **Not implemented** | task requests return the honest template reply |
-| Memory, dynamic skills | **Not implemented** | Phase 3+ |
+| Agent kernel (planner, DAG, orchestrator, skills, security, approvals, verification, audit, recovery) | Implemented, tested | Phase 2 suites (below) |
+| Island UI (all surfaces, approval decisions, task wording) | Implemented, tested in jsdom | `desktop` vitest suite — 10 files / 88 passing; typecheck clean; production web build succeeds |
+| Native Tauri shell (transparent island window, tray, shortcut, autostart, managed core) | Implemented; compiles; runtime-verified (Phase 1 install/uninstall; rebuilt release exe re-smoked after Phase 2) | `cargo build` + release/installer build (below) |
+| Frozen core sidecar (`sora-core.exe`) | Rebuilt for Phase 2 (18.7 MB); smoke + real-model gate passed | Phase-2 gate ran against the frozen exe (below) |
+| Windows release shell (`SORA.exe`) / installer | Phase 1 build verified; rebuilt after Phase 2 (installer smoke not repeated) | see “Phase 1 verification log” |
+| Real Ollama gate | **Passed** (Phase 2 gate, 2026-12-31) | `scripts\real-model-gate.py` on frozen core |
+| Voice capture / wake word / playback in Core | **Not implemented** | Phase 3 |
+| Windows computer control, memory, dynamic skills | **Not implemented** | Phase 4+ |
 | In-app first-run model setup / download UI | **Not implemented** | docs only |
 
-## Backend (`backend/src/sora`)
+---
+
+## Phase 2 — Agent Intelligence & Safety Kernel
+
+Core rule enforced everywhere: **the LLM only proposes** (a `PlanDraft` or a
+clarification question). Deterministic code owns task state, permissions,
+execution, verification and the audit log.
+
+### Backend layout (`backend/src/sora`)
+
+- `persistence/migrations/0002_agent_kernel.sql` — `tasks`, `plans`, `steps`,
+  `step_dependencies`, `tool_calls`, `observations`, `verifications`,
+  `checkpoints`, `task_events`, `artifacts`, `approvals`, `audit_log`,
+  `skills`; `events.task_id` index for task-scoped timelines.
+- `persistence/tasks.py` — repositories for all of the above, including
+  append-only task events, checkpoints and approvals.
+- `engines/planning/planner.py` — strict `PlanDraft` schema and deterministic
+  `validate_plan_draft`: unique step keys, acyclic dependency graph, skill
+  registry lookup, JSON-Schema validation of every step's arguments (rejects
+  missing/extra properties), supported expected-outcome validation, per-step
+  attempt/timeout clamping to budgets. The prompt gives the model the exact
+  skill catalog (input schemas + supported outcomes) and requires the
+  `{"type","path","text"}` outcome object and strict arguments; the JSON
+  schema carries the same descriptions.
+- `engines/orchestration/orchestrator.py` — the state machine:
+  - task states: `queued → planning → running → completed | failed | blocked |
+    cancelled`, with `awaiting_approval`, `paused`, `replanning`, `recovering`
+    as controlled intermediate states;
+  - ready-step selection over the DAG, one attempt at a time per step,
+    checkpoints around every side effect and state change;
+  - failure classification (`transient`, `precondition`, `verification
+    mismatch`, `permission`, `invalid arguments`, model/internal errors) with
+    bounded retry → replan (with failure feedback to the planner) → terminal
+    block/fail;
+  - budgets stored per task: max attempts/step, replans, step/task timeouts,
+    tool calls, model calls, approval wait timeout, retry backoff, max plan
+    steps (`SORA_TASK_*` settings; defaults 2 / 2 / 30 s / 180 s / 20 / 8 /
+    300 s / 0.2 s / 12);
+  - approvals bound to `action_hash_for_step` (task, step, attempt, skill
+    slug+version, arguments, expected outcome); expiry, single decision,
+    stale/mutated/mismatched/invalid-state checks;
+  - `recover_interrupted_tasks()` on startup: unfinished tasks enter
+    `recovering`; unknown-outcome idempotent steps are verified before a
+    retry; unknown-outcome non-idempotent steps become `uncertain` and block
+    with `UNCERTAIN_STEP_REQUIRES_REVIEW` (never blindly repeated); pending
+    approvals are re-validated against the current step; a recovery message
+    with `task_final: false` is persisted;
+  - controls: `pause` (settles between steps, checkpoint `task_paused`),
+    `resume`, `cancel` (between operations, remaining steps never run),
+    `retry` (terminal failed/blocked → new run within budget);
+  - background execution after approval: persists the final assistant
+    message with `task_final: true`, publishes it, and sets presence
+    `completed`/`error`.
+- `engines/skills/` — `manifest.py` (`SkillManifest`, `ExpectedOutcome`),
+  `registry.py` (persisted, versioned, enabled skills; prompt catalog),
+  `schema_validation.py` (dependency-free JSON-Schema subset), `workspace.py`
+  (path containment and error codes), `builtin.py` (handlers).
+  - Builtin v1.0.0 skills: `fs.list_directory`, `fs.read_text`,
+    `fs.write_text` (atomic temp-file replace, backup under
+    `.sora/backups`), `fs.create_directory`, `fs.delete_path`
+    (`idempotent=False`, moves to `.sora/trash`).
+  - Workspace = `SORA_WORKSPACE_DIR` or `<data_dir>\workspace`. Path policy
+    rejects absolute/UNC/device paths, drive letters, wildcards, `..`, NUL,
+    reparse points, escapes outside the workspace, modification of the
+    workspace root, and hidden `.sora` internals.
+- `engines/security/policy.py` — capability tiers R0–R3; enabled capabilities
+  are only `fs.read` (R0), `fs.write` (R1) and `fs.delete` (R3). Everything
+  else (`terminal.exec`, `network.outbound`, desktop/app/window/clipboard/
+  screen/system/voice, unknown capabilities) is default-deny
+  (`CAPABILITY_DENIED` / `CAPABILITY_UNKNOWN`). R2/R3 inside the workspace
+  requires explicit approval (`APPROVAL_REQUIRED`).
+- `engines/security/audit.py` + `redaction.py` — append-only audit log with
+  SHA-256 hash chain (`GENESIS` = 64 zeros, each record commits to the
+  previous hash), redacted details, `verify_chain()` reporting `ok`,
+  `records`, `broken_at`, `reason`, `head`.
+- `engines/execution/gateway.py` — executes a validated handler only after
+  the policy decision; classifies transient errors; enforces timeouts.
+- `engines/perception/service.py` — fresh filesystem observations of the
+  workspace after each attempt (`stat`/listing/read, reparse-safe).
+- `engines/verification/service.py` — independent outcome checks against
+  those observations (`path_exists`, `path_missing`, `file_contains`,
+  `directory_listed`), returning evidence and a verdict; never trusts the
+  skill's own report.
+- `conversation/service.py` — task-routed turns create a task, run it, and
+  deliver the reply with `delivery = {mode, route:"task", objective,
+  task_execution_enabled:true, task_id, task_status, task_final, …}`.
+  `task_final` is false while awaiting approval or when a crashed task is
+  offered for recovery; the approval state is published before the message.
+- `presence/service.py` — `executing`/`approval_required` detail includes
+  `{task:{objective, skill, steps, progress}, approval:{id, task_id, title,
+  summary, risk, capability, expires_at}}`; `show_result` carries task or
+  error detail; `release_turn` detaches a finished turn so the island can
+  show the approval prompt.
+
+### REST API (all bearer-protected except `/health`)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/tasks?limit=` | task list (newest first) |
+| GET | `/api/v1/tasks/{id}` | task detail: active/latest plan, steps, approvals, `last_checkpoint_sequence` |
+| GET | `/api/v1/tasks/{id}/timeline` | ordered task-scoped events (incl. `assistant.completed`) |
+| POST | `/api/v1/tasks/{id}/pause` \| `resume` \| `cancel` \| `retry` | controls with state-conflict errors (409) |
+| GET | `/api/v1/approvals?status=&task_id=&limit=` | approvals (filterable) |
+| GET | `/api/v1/approvals/{id}` | one approval |
+| POST | `/api/v1/approvals/{id}/decision` | body `{"decision":"approved"\|"rejected"}` → `{approval, task}` |
+| GET | `/api/v1/skills`, `/api/v1/skills/{slug}` | registered skill catalog |
+| GET | `/api/v1/audit?limit=`, `/api/v1/audit/verify` | audit records / chain verification |
+
+Error codes surfaced by the kernel include `APPROVAL_REQUIRED`,
+`APPROVAL_ALREADY_DECIDED`, `APPROVAL_STALE`, `APPROVAL_EXPIRED`,
+`APPROVAL_ACTION_MISMATCH`, `APPROVAL_REJECTED`, `APPROVAL_STATE_INVALID`,
+`INVALID_DECISION`, `TASK_NOT_RESUMABLE`, `TASK_NOT_RETRYABLE`,
+`TASK_TERMINAL`, `CAPABILITY_DENIED`, `PATH_*`, `PLAN_*`, `MODEL_*` (shape:
+`{"error": {code, message, details, retryable, trace_id}}`).
+
+`/api/v1/system/info` reports `phase: "agent_kernel"`, `task_execution_enabled:
+true`, `voice_enabled: false`.
+
+### Desktop wiring (`desktop/src`)
+
+- `lib/types.ts` — `Delivery.task_id / task_status / task_final`,
+  `EventEnvelope.task_id`, `ApprovalDecision`, `ApprovalDecisionResult`.
+- `lib/api.ts` — `decideApproval(id, decision)` → `POST
+  /approvals/{id}/decision`.
+- `lib/eventStream.ts` — parses `task_id` from envelopes (rejects malformed).
+- `lib/eventReducer.ts` — a settled turn still accepts the background final
+  `assistant.completed` (upserted by message id; duplicates deduplicated) and
+  ignores late deltas on a settled turn; multiple assistant messages per
+  turn are kept in order.
+- `App.tsx` — approval decisions call the core, show an in-flight state and
+  inline error (keyed by approval id), then re-sync `/presence` even after a
+  refusal; ApprovalPanel buttons are enabled only when a real approval id is
+  present.
+- `components/island/ApprovalPanel.tsx` — pending/error/disabled-note states.
+- `lib/format.ts`, `components/Transcript.tsx`, `components/Composer.tsx` —
+  truthful task chips (`Task · awaiting approval`, `Task · completed`, …) and
+  honest scope copy (tasks limited to approval-gated workspace file skills;
+  no voice or full computer control). Phase 1 messages with
+  `task_execution_enabled: false` still render “Task captured · not executed”.
+- `styles.css` — `.approval-panel__error`.
+
+### Phase 2 exit gate — evidence mapping
+
+| Exit-gate requirement | Where it is proven |
+| --- | --- |
+| Scripted objective succeeds via generic skills | `tests/integration/test_phase2_agent.py`: DAG plan executes, verifies against fresh observation and completes; reads/writes/lists/creates/deletes; `test_phase2_api.py` task/approval/audit API flow. Real-model gate: real `qwen3.5:4b` planned, executed and verified `fs.create_directory` (`gate-check`) with 1/20 tool calls. |
+| Injected failure retries/replans within budget | `test_phase2_agent.py`: transient skill error retries then verifies; verification mismatch triggers replan; unparseable plan consumes a repair request and fails within budget; planner validation feedback replan; model call budget exhaustion; tool call budget; `test_model_failure_during_planning_fails_task_with_provider_code`. |
+| Simulated crash resumes safely | `test_phase2_agent.py`: idempotent interrupted step observed/verified then resumed and completed; non-idempotent unknown-outcome step marked `uncertain` and blocked without retry; restart while paused/running; restart while awaiting approval (keeps request decidable, changed action blocks with `APPROVAL_STATE_INVALID`); approval granted then crash executes once without re-asking; recovery offer message `task_final:false`. |
+| Forbidden action denied or queued for approval | `test_phase2_security.py` + `test_phase2_agent.py`: disabled capability (`terminal.exec`) denied before execution; path escape/`PATH_*` blocked; delete (R3) waits at `awaiting_approval`; reject blocks with `APPROVAL_REJECTED`; mutated/expired approvals refused; approval decision API tests. Real-model gate: destructive delete held as R3 pending approval, rejected through the API, file untouched, second decision 409, audit chain valid. |
+| Approval bound to exact action; default-deny network/destructive/credential; append-only hash-chained audit; checkpoints; recovery `recovering`; budgets | `test_phase2_security.py`, `test_phase2_audit_repository.py`, `test_phase2_planner.py`, `test_phase2_agent.py`, `test_phase2_api.py` (tamper detection reports `broken_at` and `reason=="record_hash"`). |
+
+Phase 2 test files and counts (all passing):
+
+| File | Tests |
+| --- | --- |
+| `backend/tests/unit/test_phase2_planner.py` | 19 |
+| `backend/tests/unit/test_phase2_security.py` | 5 |
+| `backend/tests/unit/test_phase2_skills.py` | 4 |
+| `backend/tests/unit/test_phase2_audit_repository.py` | 4 |
+| `backend/tests/integration/test_phase2_agent.py` | 25 |
+| `backend/tests/integration/test_phase2_api.py` | 4 |
+
+### Real-model gate (frozen `sora-core.exe`, real Ollama 0.40.26 + `qwen3.5:4b`)
+
+Command: `backend\.venv\Scripts\python.exe scripts\real-model-gate.py`
+
+```text
+[gate] core healthy in 2.1s; ollama=0.40.26
+[gate] model qwen3.5:4b available
+[gate] converse turn (2.1s): route=converse content='Two plus two equals four.'
+[gate] task turn (10.8s): route=task status=completed
+[gate] task tsk_…: 1 verified step(s); tool calls 1/20; workspace folder exists=true
+[gate] approval turn (5.6s): route=task status=awaiting_approval
+[gate] approval apr_…: risk=R3 capability=fs.delete hash=4541bb51f92d
+[gate] after rejection: task=blocked code=APPROVAL_REJECTED final_message_status=blocked
+[gate] second decision refused: HTTP 409 APPROVAL_ALREADY_DECIDED
+[gate] audit chain: ok=True records=15
+[gate] after restart: 7 messages (before: 7), 2 task(s), audit records 15
+[gate] PASS
+```
+
+- Model finding while building the gate: with the first planner prompt,
+  `qwen3.5:4b` omitted the required `arguments` object or the outcome `path`
+  (`PLAN_INVALID_ARGUMENTS`), which stalled the real-model task. The planner
+  prompt and `PlanStepDraft` schema descriptions now state the exact outcome
+  object (`{"type","path","text"}`) and strict argument rules; the same
+  objective then planned, executed and verified correctly. Guarded by
+  `test_plan_messages_describe_skills_and_feedback` and
+  `test_plan_schema_describes_arguments_and_expected_outcome`.
+- A `Waiting for approval` task survives restart and can still be decided
+  only while its exact action hash, expiry and state remain valid
+  (`test_restart_while_awaiting_approval_keeps_request_decidable`).
+- The gate is also runnable from source with `--dev`.
+
+### Island states: produced now vs contract-only
+
+| State | Produced by the core? | Surface |
+| --- | --- | --- |
+| `dormant` | Yes | hidden |
+| `activated` | Yes (`POST /presence/activate`, hotkey/tray) | expanded conversation |
+| `thinking` | Yes (turn begins) | conversation panel, processing indicator |
+| `speaking` | Yes (turn is streaming) | conversation panel, text stream + ambient waveform strip (labelled: voice playback not enabled) |
+| `executing` | Yes (task running; task panel detail is real) | `TaskExecutionPanel` (objective, skill, steps, progress) |
+| `approval_required` | Yes (policy requires approval) | `ApprovalPanel`: real approve/reject via the core, pending/error states |
+| `completed` | Yes (turn/task finished) | success pill; click re-activates |
+| `error` | Yes (turn/task failed, blocked or cancelled) | error panel with message, code, recovery hint, Open conversation / Dismiss |
+| `listening` | **No** — voice worker absent | `ListeningPill`, tested against the event contract only |
+
+The UI never invents states: they only render when a matching `agent.state`
+event arrives through the event socket (or from `/presence`).
+
+---
+
+## Voice V0 — feasibility spike
+
+Separate environment (`voice/.venv`, Python 3.12); the Core never imports it.
+V0 remains a **spike**: WAV-only, no RPC worker, no playback, no wake word, no
+barge-in. Full numbers, per-trial detail and limits:
+[`docs/benchmarks/voice-v0-benchmark.md`](benchmarks/voice-v0-benchmark.md)
+(machine-readable: `docs/benchmarks/voice-v0-results.json`). Licenses, model
+provenance and the synthetic-reference consent position:
+[`docs/VOICE_LICENSES_AND_CONSENT.md`](VOICE_LICENSES_AND_CONSENT.md) and
+`voice/README.md`.
+
+Key measured findings (8 benchmark trials, RTX 3050 6 GB Laptop, 25.4 GB RAM):
+
+- Silero VAD (CPU): model load 0.08 s; 0.153 s detection for 11.48 s audio
+  (RTF 0.013); 3 speech segments, 0 silence false positives.
+- whisper.cpp `base.en` (CPU, 6 threads): clean reference 10.23 s transcribed
+  in 0.8 s (RTF 0.079), WER 0.000; 10 dB noise WER 0.087.
+- F5-TTS GPU first chunk: ~4.8–5.0 s for 3.02 s audio (RTF ~1.6); CPU:
+  ~185–189 s per chunk.
+- Co-residency (F5 on GPU): `qwen3.5:9b` at `num_gpu=22` → ~13.3→5.5 tok/s
+  before→during TTS, ~1.4 GB VRAM free; `num_gpu=16` ~10→8.3 tok/s, ~1.5 GB
+  free; `qwen3.5:4b` (default placement) ~47→21.6 tok/s, ~1.35 GB free. A
+  swap policy that unloads Qwen before TTS leaves ~4.7 GB free and reloads
+  Qwen afterwards (~5.7 s reload).
+- Synthetic reference voice (`Microsoft Zira Desktop` SAPI recording, 10.23 s,
+  SHA-256 recorded) — not a production voice; real user voice needs a
+  user-owned reference and consent.
+
+Voice unit tests: `cd voice; .venv\Scripts\python.exe -m pytest -q` →
+**35 passed, 4 skipped** (skipped = real-model/heavy checks not selected).
+
+---
+
+## Phase 1 evidence (retained)
+
+### Backend (`backend/src/sora`)
 
 - `api/` — FastAPI app, bearer auth (`SORA_API_TOKEN`), REST routes
   (`/health`, `/system/info`, `/conversations`, `/conversations/{id}`,
   `/conversations/{id}/messages`, `/presence`, `/presence/activate`,
-  `/presence/dismiss`), WebSocket `/api/v1/events` with replay `since`,
-  `agent.state` snapshot frame when the auth frame sets `presence: true`.
+  `/presence/dismiss`), plus the Phase 2 agent routes; WebSocket
+  `/api/v1/events` with replay `since` and an `agent.state` snapshot frame
+  when the auth frame sets `presence: true`.
 - `conversation/` — `TurnService`; strict-JSON route decision
   (`converse` / `task`), streaming reply deltas, terminal failure events.
 - `inference/` — Ollama HTTP adapter, model availability probes, structured
   JSON repair.
 - `persistence/` — SQLite WAL, versioned SQL migrations bundled as package
-  data (`importlib.resources`).
+  data (`importlib.resources`): `0001_initial.sql`,
+  `0002_agent_kernel.sql`.
 - `presence/` — deterministic 9-state machine; owned by the core, persisted
   as `agent.state` events, exposes activate/dismiss, auto-settles completed
   and error after a dwell. Busy states (`listening`, `thinking`, `speaking`,
   `executing`, `approval_required`) ignore activate/dismiss.
-- `engines/` — skeletons/interfaces only; no side effects can be executed.
 
-### Island states: produced now vs contract-only
-
-| State | Produced by Phase 1 core? | Surface |
-| --- | --- | --- |
-| `dormant` | Yes | hidden |
-| `activated` | Yes (`POST /presence/activate`, hotkey/tray) | expanded conversation |
-| `thinking` | Yes (turn begins) | conversation panel, processing indicator |
-| `speaking` | Yes (turn is streaming) | conversation panel, text stream + ambient waveform strip (explicitly labelled: voice playback not enabled) |
-| `completed` | Yes (turn finished) | success pill; click re-activates |
-| `error` | Yes (turn failed) | error panel with message, code, recovery hint, Open conversation / Dismiss |
-| `listening` | **No** — voice worker absent | `ListeningPill` (waveform + mic indicator), tested against the event contract only |
-| `executing` | **No** — task engine absent | `TaskExecutionPanel` (objective, skill, steps, real progress), contract-only |
-| `approval_required` | **No** — no approval endpoint | `ApprovalPanel`; buttons rendered but disabled with an honest note, contract-only |
-
-The UI never invents these states: they only render when a matching
-`agent.state` event arrives through the event socket.
-
-## Desktop UI (`desktop/src`)
+### Desktop UI (`desktop/src`)
 
 - `App.tsx` — island-first root: boot (health + system info + session +
   replayable event stream asking for a presence snapshot), presence adoption,
@@ -81,11 +324,11 @@ The UI never invents these states: they only render when a matching
   they are animated ambient bars marked `data-audio="ambient"`.
 - `styles.css` — near-black translucent glass, fully rounded compact pills,
   rounded-rectangle expanded panels, cyan/blue accent, reduced-motion support,
-  transparent native background, browser-preview backdrop.
-  Viewport-based clamping applies **only** in browser preview; the native
-  island sizes to its content so the window can follow it.
+  transparent native background, browser-preview backdrop. Viewport-based
+  clamping applies **only** in browser preview; the native island sizes to its
+  content so the window can follow it.
 
-## Native shell (`desktop/src-tauri`)
+### Native shell (`desktop/src-tauri`)
 
 - Window: 420×116 initial, transparent, undecorated, always-on-top,
   skip-taskbar, no shadow, non-resizable, created hidden and shown after the
@@ -111,134 +354,134 @@ The UI never invents these states: they only render when a matching
 - Capabilities: explicit window, event, global-shortcut and autostart
   permissions only.
 
-## Verification log
+### Phase 1 verification log (recorded at Phase 1 completion)
 
-- Backend: `.venv\Scripts\python.exe -m pytest -q` → **85 passed**.
-- Real-model gate (`scripts\real-model-gate.py`, frozen `sora-core.exe` against
-  real Ollama 0.40.26 + `qwen3.5:4b`): **PASS** — core healthy in 1.6 s;
-  converse turn 5.7 s → route `converse`, reply “Two plus two equals four.”;
-  task turn 2.1 s → route `task` and the honest
-  `TASK_NOT_AVAILABLE_TEMPLATE` reply reflecting the objective; 4 messages
-  persisted identically across a core restart.
+- Backend: `.venv\Scripts\python.exe -m pytest -q` → 85 passed at that time
+  (now superseded by the 145-passed suite below).
+- Real-model gate (Phase 1 version of `scripts\real-model-gate.py`, frozen
+  `sora-core.exe`, real Ollama 0.40.26 + `qwen3.5:4b`): PASS — core healthy
+  in 1.6 s; converse turn 5.7 s → route `converse`, reply “Two plus two equals
+  four.”; task turn answered with the then-current honest “not available”
+  template; 4 messages persisted identically across a core restart. The
+  script now runs the Phase 2 gate described above.
 - Thinking mode: Qwen3.5 is a thinking model. With Ollama's default (thinking
   on) a trivial chat generated ~225–238 tokens and a short plan ~2,200
-  reasoning tokens, taking 29 s and 61–225 s. `OllamaProvider` now sends
+  reasoning tokens, taking 29 s and 61–225 s. `OllamaProvider` sends
   `"think": false` by default (`SORA_MODEL_THINKING=true` re-enables it) for
-  both streaming replies and structured generation; two new tests assert the
-  payload. Warm `qwen3.5:4b` chat reply after the change: 0.24 s.
+  both streaming replies and structured generation. Warm `qwen3.5:4b` chat
+  reply afterwards: 0.24 s.
 - Local model benchmark (`scripts\benchmark-models.py`, 8K context, thinking
-  off, 6 GB laptop GPU, ~5.4 GB free VRAM with desktop running):
-  `qwen3.5:4b` — 3.38 GB loaded, 100% in VRAM, 37–40 tok/s, ~2.5 s for a
-  small JSON plan; `qwen3.5:9b` with Ollama's default placement — 6.45 GB
-  loaded, 3.52 GB (55%) in VRAM + rest in RAM, 11–13 tok/s, ~9.5 s for the
-  same plan. Cold model load adds ~4 s (4B) / ~8 s (9B). Both returned valid
-  JSON; which model SORA uses is set by `SORA_MODEL`.
-- 9B GPU placement tuning (same prompt, 8K context, `num_gpu` = layers of 33;
-  free VRAM from `nvidia-smi` with ~530 MiB used by the desktop; “GPU used”
-  is the remaining ~6 GB minus desktop):
-  `num_gpu=0` → 0 GPU (pure CPU/RAM), 7.1 tok/s, ~5468 MiB free;
-  `num_gpu=6` → 1.73 GB model VRAM, 7.2 tok/s, ~3721 MiB free;
-  `num_gpu=10` → 2.28 GB, 8.1 tok/s, ~3197 MiB free;
-  `num_gpu=14` → 2.83 GB, 9.7 tok/s, ~2675 MiB free;
-  `num_gpu=16` → 3.10 GB, 10.3 tok/s, **~2415 MiB free**;
-  `num_gpu=18` → 3.39 GB, 11.4 tok/s, ~2139 MiB free;
-  `num_gpu=20` → 3.64 GB, 13.1 tok/s, ~1899 MiB free;
-  `num_gpu=22` → 3.94 GB, 14.6 tok/s, ~1615 MiB free;
-  `num_gpu=24` → 4.21 GB, 15.9 tok/s, ~1353 MiB free;
-  `num_gpu=28` → 4.74 GB, 14.4–14.5 tok/s, ~830 MiB free;
-  `num_gpu=30` → 5.04 GB (79%), 16.4–16.6 tok/s, ~550 MiB free;
-  `num_gpu=32` → 5.33 GB (84%), 19.4 tok/s, ~270 MiB free;
-  `num_gpu=33` (all) → 5.77 GB (100%), 21.6 tok/s, ~60 MiB free.
-  Exposed as `SORA_MODEL_NUM_GPU` / `SORA_MODEL_NUM_CTX` (unset = Ollama’s
-  own placement). `SORA_MODEL_NUM_GPU=16` is the recommended modest-GPU
-  setting: ~10 tok/s, Ollama uses roughly half the GPU (~3 GB including
-  CUDA overhead) and ~2.4 GB stays free. `SORA_MODEL_NUM_GPU=22` keeps
-  ~1.6 GB free at ~14.6 tok/s; `num_gpu=0` runs the 9B entirely on CPU/RAM
-  at ~7 tok/s with no GPU use at all. For reference, `qwen3.5:4b` fully on
-  GPU (Ollama default, 8K context) leaves ~1491 MiB free in `nvidia-smi`
-  and runs at 37–40 tok/s.
-  Resident memory per loaded model (8K context, measured after load; system
-  RAM delta, not virtual commit): `qwen3.5:9b` at `num_gpu=16` uses ~4.6 GB
-  RAM and ~2.4 GB VRAM stays free; at `num_gpu=22` ~3.7 GB RAM and ~1.6 GB
-  VRAM stays free; at `num_gpu=0` (CPU only) ~7.0 GB RAM and no GPU use;
-  `qwen3.5:4b` fully on GPU uses ~1.2 GB RAM and leaves ~1.5 GB VRAM free.
-  Full RAM/VRAM sweep (warm speed, system-RAM delta, nvidia-smi): `num_gpu=14`
-  → 10.3 tok/s, 4.84 GB RAM, ~2675 MiB VRAM free; `num_gpu=18` → 12.3 tok/s,
-  4.28 GB RAM, ~2139 MiB free; `num_gpu=20` → 13.1 tok/s, 4.03 GB RAM,
-  ~1899 MiB free; `num_gpu=22` → 14.3–14.6 tok/s, 3.74 GB RAM, ~1615 MiB
-  free; `num_gpu=24` → 15.9 tok/s, 3.47 GB RAM, ~1353 MiB free.
-  For a 6–8 GB system-RAM budget plus a ≥1.5 GB VRAM reserve for the voice
-  worker: `num_gpu=22` is the speed-favouring pick (within both limits);
-  `num_gpu=20` gives extra VRAM headroom (~1.9 GB free) for ~1.2 tok/s less;
-  `num_gpu=16` (10.3 tok/s, 4.6 GB RAM, 2.4 GB VRAM free) is the
-  headroom-favouring pick. `num_gpu=0` needs ~7.0 GB RAM and fits an 8 GB
-  budget only, not 6 GB. RAM and VRAM use will grow with longer context and
-  when other apps are open.
-  With `SORA_MODEL=qwen3.5:9b`, `SORA_MODEL_NUM_GPU=32`,
-  `SORA_MODEL_NUM_CTX=8192`, the real-model gate passes on the frozen core:
-  converse turn 6.6 s, task turn 2.5 s, history persists across restart.
-  With `SORA_MODEL_NUM_GPU=22` it passes (converse 8.1 s, task 5.1 s) and
-  with `SORA_MODEL_NUM_GPU=16` it passes too (converse 9.6 s, task 6.6 s).
-  Desktop apps also consume VRAM and RAM, so step `num_gpu` down when a
-  browser or game is open. Voice worker memory is not measured yet (the
-  voice stack is Phase V0 and not installed).
-- Frontend: `npm run typecheck` clean; `npm test` → **10 files / 82 tests
-  passed**; `npm run build` succeeds (offline bundle; no CDN/external assets).
-- Rust: debug `cargo build` and release `tauri build` succeed; the release
-  build produces `SORA.exe` (9.1 MB) and `SORA_0.1.0_x64-setup.exe`
+  off, 6 GB laptop GPU): `qwen3.5:4b` — 3.38 GB loaded, 100% in VRAM, 37–40
+  tok/s, ~2.5 s for a small JSON plan; `qwen3.5:9b` with Ollama's default
+  placement — 6.45 GB loaded, 55% in VRAM, 11–13 tok/s, ~9.5 s for the same
+  plan.
+- 9B GPU placement sweep (`SORA_MODEL_NUM_GPU` / `SORA_MODEL_NUM_CTX`):
+  `num_gpu=0` → 7.1 tok/s, ~7 GB RAM, no GPU; `16` → 10.3 tok/s, ~4.6 GB RAM,
+  ~2.4 GB VRAM free; `20` → 13.1 tok/s, ~4.0 GB RAM, ~1.9 GB free; `22` →
+  14.3–14.6 tok/s, ~3.7 GB RAM, ~1.6 GB free; `24` → 15.9 tok/s, ~3.5 GB
+  RAM, ~1.35 GB free; `32` → 19.4 tok/s, ~270 MiB free; `33` → 21.6 tok/s,
+  ~60 MiB free. Recommended modest-GPU setting: `num_gpu=16` (or `22` when
+  ~1.6 GB VRAM reserve is enough). Real-model gate passes on the frozen core
+  with `qwen3.5:9b` at `num_gpu=32` (converse 6.6 s, task 2.5 s) and at 22/16.
+- Frontend at Phase 1: typecheck clean; 10 files / 82 tests passed; production
+  build succeeded (offline bundle; no CDN/external assets).
+- Rust: debug `cargo build` and release `tauri build` succeeded; the Phase 1
+  release produced `SORA.exe` (9.1 MB) and `SORA_0.1.0_x64-setup.exe`
   (20.5 MiB) with the sidecar at `backend\sora-core.exe`.
-- Frozen core: `sora-core.exe` (18.6 MB) started against a temp data folder
-  and stub Ollama URL; `/health` returned 200 in ~4 s (migrations ran from
-  bundled package data), `/presence` returned `dormant` with bearer token,
-  unauthenticated `/presence` returned 401, `POST /conversations` succeeded.
-- Native runtime smoke, release `SORA.exe` (no external backend, `SORA_PORT`
-  fixed to the test port, fresh bundled sidecar):
-  - startup: shell + frozen sidecar healthy after 5.1 s; model report honest
-    (“Ollama is not reachable at http://127.0.0.1:11434”);
-  - the real webview booted against the spawned core (core log shows
-    `GET /api/v1/system/info`, `POST /api/v1/conversations`, and an open
-    `/api/v1/events` WebSocket);
-  - crash recovery: killing the whole sidecar process tree was detected and a
-    replacement sidecar was serving `/health` again after 4.5 s; the
-    supervisor logged the restart;
-  - graceful exit (`taskkill /PID` → WM_CLOSE): shell exited 0, sidecar tree
-    was terminated, nothing was left listening.
-  - note: the earlier “urllib timeout” in the test harness was a harness
-    timing artefact — `/health` takes ~3.7 s when Ollama is not running
-    because Windows loopback connection refusal is slow; the timeout was
-    raised to 12 s and every check above passed.
-- Installer verification (silent `/S` install, then `uninstall.exe /S`):
-  - exit code 0; installed `SORA.exe`, `backend\…\sora-core.exe` and
-    `uninstall.exe` into `%LOCALAPPDATA%\SORA` and registered the
-    per-user uninstaller;
-  - launching the installed `SORA.exe` served `/health` after 5.1 s, started
-    the installed sidecar, booted the webview and exited cleanly (code 0, no
-    leftover processes);
-  - uninstaller exit code 0; removed the app files and the registry entry
-    and left `sora.db` and `logs\` intact (user data is not deleted).
-  - `dist\` contains `SORA.exe`, `SORA_Setup.exe` and
-    `backend\sora-core.exe` (portable layout).
+- Frozen core at Phase 1 (18.6 MB): started against a temp data folder and
+  stub Ollama URL; `/health` 200 (migrations ran from bundled package data),
+  `/presence` `dormant` with bearer token, 401 without, `POST /conversations`
+  succeeded.
+- Native runtime smoke at Phase 1 (release `SORA.exe`, no external backend,
+  `SORA_PORT` fixed, fresh bundled sidecar): shell + sidecar healthy after
+  5.1 s (model report honest when Ollama absent); webview booted (core log:
+  `GET /system/info`, `POST /conversations`, open `/api/v1/events` socket);
+  killing the sidecar tree → replacement serving `/health` after 4.5 s;
+  graceful exit left no listener.
+- Installer at Phase 1 (silent `/S` install, `uninstall.exe /S`): exit 0;
+  installed `SORA.exe`, `backend\…\sora-core.exe`, `uninstall.exe` into
+  `%LOCALAPPDATA%\SORA`; installed app launched, webview booted, exited 0;
+  uninstaller removed app files and registry entry, left `sora.db` and
+  `logs\` intact.
+
+---
+
+## Verification log (current)
+
+- Backend (all tests): `cd backend; .venv\Scripts\python.exe -m pytest -q`
+  → **145 passed, 1 skipped** (the skip is the symlink-creation
+  reparse-point test in `test_phase2_security.py`, which Windows refuses
+  without elevation; the junction/other reparse checks still run).
+- Phase 2 suites: planner 19, security 5, skills 4, audit repository 4,
+  agent integration 25, API integration 4 — **61 passing**.
+- Desktop: `cd desktop; npm run typecheck` clean; `npx vitest run` →
+  **10 files / 88 tests passed**; `npm run build` succeeds.
+- Voice: `cd voice; .venv\Scripts\python.exe -m pytest -q` → **35 passed,
+  4 skipped**.
+- Frozen core: rebuilt with `scripts\build-core.ps1 -SkipInstall` →
+  `desktop\src-tauri\resources\backend\sora-core.exe` (18.7 MB, SHA-256
+  `BE34495D…0EDF5F`).
+- Real-model gate (frozen core, real Ollama + `qwen3.5:4b`): **PASS** — see
+  “Real-model gate” above.
+- Distribution rebuilt after Phase 2 (`scripts\build-installer.ps1 -SkipCore
+  -SkipTests`): `dist\SORA.exe` (9.1 MB), `dist\SORA_Setup.exe` (20.7 MB) and
+  `dist\backend\sora-core.exe` (identical hash to the frozen core). Release
+  smoke against the rebuilt `dist\SORA.exe` with a temp data dir:
+  `/health` 200 after 3.1 s; webview booted (core log shows
+  `GET /api/v1/system/info` and an open `/api/v1/events` WebSocket); data dir
+  contained `sora.db`, WAL files and the new `workspace\` directory; graceful
+  close exited 0 and the port was released. The silent install/uninstall
+  smoke was not repeated on the rebuilt installer (Phase 1 result above).
+- Flakiness found and fixed while running the suite under load: a few
+  integration tests read the conversation immediately after the task row
+  reached its terminal status, racing the orchestrator’s background append
+  of the final assistant message. They now wait for the `task_final: true`
+  message (`_wait_for_final_message`), which is the contract clients rely on.
+  After the fix, `test_phase2_agent.py` + `test_phase2_api.py` (29 tests)
+  passed 4 of 4 consecutive runs (~25 s each), and the full backend suite was
+  re-run on the final tree: **145 passed, 1 skipped** (65 s). The full
+  `scripts\check.ps1` gate was re-run on the same final tree: **all checks
+  passed** (backend 145/1 skipped, voice 35/4 skipped, desktop typecheck
+  clean, 10 files / 88 tests, production build).
+- Full gate: `powershell -NoProfile -ExecutionPolicy Bypass -File
+  scripts\check.ps1` — passed on 2026-12-31 after the Phase 2 changes
+  (backend 145 passed / 1 skipped, voice 35 passed / 4 skipped, desktop
+  typecheck, 10 files / 88 tests, production build).
+
+---
 
 ## Known gaps / not verified
 
-- Only one model role exists (`SORA_MODEL`); separate decision / chat /
-  planner models (e.g. 4B fast lane + 9B heavy lane) are not implemented yet.
-- The real-model gate covers one short converse turn and one honest task
-  reply; broader prompt quality and long conversations are not yet evaluated.
-- No live voice worker, microphone capture, wake word or audio playback.
-- No task planning, skill execution, permission gating, verification passes
-  or approval decision endpoint.
-- The in-app model download/setup flow with storage-size disclosure is not
-  implemented. The UI reports a missing model and re-checks health.
+- **Skills are workspace filesystem skills only.** No Windows desktop, app,
+  window, clipboard, terminal, process or network skills exist yet (Phase 4).
+  Capabilities outside `fs.read` / `fs.write` / `fs.delete` are default-deny
+  by design, not merely unimplemented adapters.
+- **No dynamic skill loading** (Phase 7): builtin manifests are registered at
+  startup from a fixed table; the `skills` table stores them.
+- **Task controls have no UI yet.** Pause/resume/cancel/retry exist over REST
+  and are tested, but the island only surfaces the current task/approval and
+  the final result. There is no approval queue/history screen.
+- **Planning quality depends on the local model.** `qwen3.5:4b` needed the
+  explicit outcome/argument rules in the planner prompt; the real-model gate
+  exercises a create-folder objective and a delete-approval rejection. Other
+  objectives (multi-step DAGs, replans, 9B output) are covered with the
+  deterministic fake-Ollama integration tests, not with every real model.
+- Only one model role exists (`SORA_MODEL`); separate decision/chat/planner
+  models are not implemented.
+- No live voice worker, microphone capture, wake word or audio playback in the
+  app; V0 is a benchmarked spike. F5-TTS quality was checked by ASR
+  round-trip WER only; the reference voice is synthetic SAPI Zira, not a
+  production voice.
+- No memory (episodic/semantic) and no in-app model download/setup UI.
 - Windows 10 and multi-monitor / mixed-DPI hardware were not available for
-  physical testing; anchor validation is covered by code paths and tests of
-  pure helpers only.
-- The installer is not code-signed (SmartScreen will warn on other machines).
-- Installed app files and user data share `%LOCALAPPDATA%\SORA` (Tauri's
-  per-user install location). Uninstall was verified to keep `sora.db` and
-  `logs\`, but a dedicated data subfolder would be cleaner.
+  physical testing; anchor validation is covered by pure-helper tests only.
+  Native window drag, tray clicks, global hotkey and Windows autostart compile
+  and are wired but were not exercised by an automated UI driver.
+- The installer is not code-signed (SmartScreen warns on other machines).
+  Installed app files and user data share `%LOCALAPPDATA%\SORA`; uninstall was
+  verified to keep `sora.db` and `logs\`.
 - `/health` takes ~3.7 s when Ollama is not running (Windows loopback refusal
-  latency); startup tolerates this, and an installed Ollama answers quickly.
-- Native window drag, tray menu clicks, global hotkey and Windows autostart
-  registration compile and are wired but were not exercised by an automated
-  UI driver (no UI-automation harness on this machine).
+  latency); startup tolerates this and an installed Ollama answers quickly.
+- The Phase 2 `dist\` installer was rebuilt from the updated sidecar and web
+  bundle, but the silent install/uninstall smoke from Phase 1 was not repeated
+  after the rebuild.

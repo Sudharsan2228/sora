@@ -35,10 +35,11 @@ AVAILABLE SKILLS (slug, description, input schema, supported outcomes):
 
 RULES
 - Return one JSON object matching the provided schema. No prose outside the JSON.
-- Each step uses one skill slug from the list above and arguments that satisfy its input schema exactly.
+- Each step needs "key", "title", "skill", "arguments", "expected_outcome" and "depends_on" (use [] when there is no dependency).
+- "arguments" must always be present. It must contain every "required" property from the skill's input_schema, spelled exactly as in the schema, and must NOT contain any property that is not in the schema. Omit optional properties unless they are needed.
+- "expected_outcome" is an object, never a string: {{"type": "<one of the skill's supported_outcomes>", "path": "<the step's workspace-relative path>", "text": "<required only for file_contains>"}}. For "file_contains" include the exact non-empty "text" to look for. SORA checks the outcome against fresh filesystem observations after the step runs.
 - Paths are relative to the SORA workspace. Never use absolute paths, drive letters, UNC paths, "..", wildcards or hidden ".sora" paths.
 - Break the objective into the smallest useful steps. Use "depends_on" with the keys of prerequisite steps when order matters. The graph must be acyclic.
-- "expected_outcome" must use one of that skill's supported outcome types. For "file_contains" include the exact non-empty "text" to look for. SORA checks it against fresh filesystem observations after the step runs.
 - Do not claim actions happened; do not invent results or observations.
 - Use only information in the objective and the supplied context. Do not invent paths, names or content that the user did not provide.
 - If the objective is ambiguous, needs a missing detail, or cannot be achieved with the available skills, return "clarification_question" as a short question and leave "steps" empty.
@@ -52,8 +53,19 @@ class PlanStepDraft(BaseModel):
     key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
     title: str = Field(min_length=1, max_length=120)
     skill: str = Field(min_length=1, max_length=64)
-    arguments: dict[str, Any] = Field(default_factory=dict)
-    expected_outcome: dict[str, Any]
+    arguments: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Arguments object for the skill. Include every required property from the "
+            "skill's input_schema and no properties that are not in that schema."
+        ),
+    )
+    expected_outcome: dict[str, Any] = Field(
+        description=(
+            'Outcome object: {"type": one of the skill\'s supported_outcomes, '
+            '"path": workspace-relative path, "text": exact text for file_contains}.'
+        )
+    )
     depends_on: list[str] = Field(default_factory=list, max_length=18)
     max_attempts: int | None = Field(default=None, ge=1, le=5)
     timeout_seconds: float | None = Field(default=None, gt=0, le=600)

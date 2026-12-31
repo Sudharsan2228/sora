@@ -55,4 +55,4 @@ try {
     Pop-Location
 }
 
-Write-Host "[sora] All Phase 01 checks passed."
+Write-Host "[sora] All checks passed."
