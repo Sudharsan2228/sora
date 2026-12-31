@@ -34,11 +34,11 @@ async def system_info(request: Request) -> SystemInfoOut:
         version=settings.version,
         platform=platform.platform(),
         python_version=sys.version.split()[0],
-        phase="agent_kernel",
+        phase="voice_mvp",
         model=settings.model,
         ollama_base_url=settings.ollama_base_url,
         task_execution_enabled=True,
-        voice_enabled=False,
+        voice_enabled=bool(settings.voice_enabled),
         workspace_root=str(settings.workspace_path),
         max_user_message_chars=settings.max_user_message_chars,
     )

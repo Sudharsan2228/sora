@@ -132,7 +132,9 @@ def test_websocket_replays_persisted_events_then_streams_live_turn(
             live_text = "".join(e["payload"]["delta"] for e in live if e["type"] == "assistant.delta")
             assert live_text == "Second response."
             completed_frame = [e for e in live if e["type"] == "assistant.completed"][-1]
-            assert completed_frame["payload"]["message"]["mode"] == "focus"
+            # Phase 3 stability: one differing model proposal is not enough to
+            # flip the conversation mode; it stays on the established "casual".
+            assert completed_frame["payload"]["message"]["mode"] == "casual"
 
         detail = client.get(f"/api/v1/conversations/{conversation['id']}", headers=AUTH).json()
         assert [m["content"] for m in detail["messages"]] == [

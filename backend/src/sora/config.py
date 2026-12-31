@@ -87,6 +87,19 @@ class Settings(BaseSettings):
     task_retry_backoff_seconds: float = Field(default=0.2, ge=0, le=30)
     task_max_plan_steps: int = Field(default=12, ge=1, le=50)
 
+    # Phase 3: voice. The Voice Worker runs in its own Python environment and
+    # is spawned lazily; nothing is downloaded or started until voice is used.
+    voice_enabled: bool = True
+    voice_python: Path | None = None
+    voice_source_dir: Path | None = None
+    # Optional explicit worker command (advanced/testing); overrides voice_python.
+    voice_worker_command: list[str] | None = None
+    voice_worker_start_timeout_seconds: float = Field(default=45.0, gt=0, le=300)
+    voice_worker_request_timeout_seconds: float = Field(default=20.0, gt=0, le=300)
+    voice_mode_stability_turns: int = Field(default=2, ge=1, le=5)
+    voice_chunk_max_chars: int = Field(default=220, ge=40, le=600)
+    voice_chunk_min_chars: int = Field(default=24, ge=0, le=200)
+
     cors_origins: list[str] = Field(default_factory=lambda: list(DEFAULT_CORS_ORIGINS))
 
     @property

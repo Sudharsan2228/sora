@@ -42,13 +42,24 @@ import type {
   ApprovalDecision,
   ConversationDetail,
   ConversationSummary,
+  DeviceSelection,
   EventEnvelope,
   Health,
   ModeOverride,
   Presence,
   SystemInfo,
+  VoiceProfile,
+  VoiceSettings,
+  VoiceStatus,
 } from "./lib/types";
 import { useIslandWindow } from "./lib/useIslandWindow";
+import {
+  initialVoiceUiState,
+  isVoiceEventType,
+  levelToBars,
+  voiceReducer,
+} from "./lib/voice";
+import type { ConversationVoice } from "./components/island/ConversationPanel";
 
 type BootState = "loading" | "error" | "ready";
 
@@ -103,6 +114,12 @@ export default function App() {
   const activeIdRef = useRef<string | null>(null);
   const [connection, setConnection] = useState<ConnectionStatus>("connecting");
   const [ui, dispatch] = useReducer(uiReducer, initialUiState);
+  const [voiceUi, dispatchVoice] = useReducer(voiceReducer, initialVoiceUiState);
+  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
+  const [voicePending, setVoicePending] = useState(false);
+  const voicePendingRef = useRef(false);
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const [presence, setPresence] = useState<Presence>(INITIAL_PRESENCE);
   const presenceRef = useRef<Presence>(INITIAL_PRESENCE);
@@ -177,6 +194,18 @@ export default function App() {
         if (next) adoptPresence(next);
         return;
       }
+      // Voice events are global too: they drive the voice strip, the compact
+      // listening pill, profile/settings state and error banners.
+      if (isVoiceEventType(event.type)) {
+        dispatchVoice({ type: "voice.event", event });
+        const payload = event.payload ?? {};
+        const finalTranscript =
+          event.type === "voice.transcript" && payload.kind === "final";
+        if (finalTranscript || event.type === "voice.session_stopped") {
+          void refreshConversations();
+        }
+        return;
+      }
       if (switchingRef.current) {
         pendingEventsRef.current.push(event);
         return;
@@ -205,6 +234,8 @@ export default function App() {
       setBootState("loading");
       setBootError("");
       resetPresence();
+      dispatchVoice({ type: "voice.reset" });
+      setVoiceError(null);
       try {
         const config = await resolveRuntimeConfig();
         if (config.startupError) {
@@ -230,11 +261,30 @@ export default function App() {
         }
         if (cancelled) return;
 
+        // Phase 3 voice is optional: an older Core or a voice-disabled config
+        // simply leaves the voice surfaces hidden instead of blocking boot.
+        let voiceStatus: VoiceStatus | null = null;
+        let voiceProfiles: VoiceProfile[] = [];
+        try {
+          [voiceStatus, voiceProfiles] = await Promise.all([
+            client.voiceStatus(),
+            client.voiceProfiles(),
+          ]);
+        } catch {
+          voiceStatus = null;
+          voiceProfiles = [];
+        }
+        if (cancelled) return;
+
         apiRef.current = client;
         setApi(client);
         setHealth(healthData);
         setMaxChars(info.max_user_message_chars);
         setConversations(list);
+        if (voiceStatus) {
+          dispatchVoice({ type: "voice.status", status: voiceStatus });
+          dispatchVoice({ type: "voice.profiles", profiles: voiceProfiles });
+        }
         activeIdRef.current = active.id;
         setActiveId(active.id);
         dispatch({ type: "conversation.loaded", detail: active });
@@ -549,11 +599,206 @@ export default function App() {
     [adoptPresence],
   );
 
+  // -- voice actions ----------------------------------------------------------
+
+  const syncPresenceFromCore = useCallback(async () => {
+    const client = apiRef.current;
+    if (!client) return;
+    try {
+      adoptPresence(presenceFromWire(await client.getPresence()));
+    } catch {
+      // Event delivery still drives presence.
+    }
+  }, [adoptPresence]);
+
+  const loadVoice = useCallback(async (includeDevices = false) => {
+    const client = apiRef.current;
+    if (!client) return;
+    setVoiceLoading(true);
+    try {
+      const [status, profiles] = await Promise.all([client.voiceStatus(), client.voiceProfiles()]);
+      dispatchVoice({ type: "voice.status", status });
+      dispatchVoice({ type: "voice.profiles", profiles });
+      setVoiceError(null);
+      if (includeDevices && status.enabled) {
+        try {
+          const devices = await client.voiceDevices();
+          dispatchVoice({ type: "voice.devices", devices });
+        } catch (error) {
+          setVoiceError(toTurnError(error).message);
+        }
+      }
+    } catch (error) {
+      setVoiceError(toTurnError(error).message);
+    } finally {
+      setVoiceLoading(false);
+    }
+  }, []);
+
+  const voiceSessionActive = voiceUi.status?.session.active ?? false;
+
+  const handleToggleVoiceSession = useCallback(async () => {
+    const client = apiRef.current;
+    if (!client || voicePendingRef.current) return;
+    voicePendingRef.current = true;
+    setVoicePending(true);
+    try {
+      const status = voiceSessionActive
+        ? await client.stopVoiceSession()
+        : await client.startVoiceSession(activeIdRef.current);
+      dispatchVoice({ type: "voice.status", status });
+      setVoiceError(null);
+      await syncPresenceFromCore();
+    } catch (error) {
+      setVoiceError(toTurnError(error).message);
+      // A failed start (worker unavailable) or stop still leaves a real state
+      // on the server; resync so the strip never claims a session it lost.
+      try {
+        const status = await client.voiceStatus();
+        dispatchVoice({ type: "voice.status", status });
+      } catch {
+        // Keep the last known state.
+      }
+    } finally {
+      voicePendingRef.current = false;
+      setVoicePending(false);
+    }
+  }, [syncPresenceFromCore, voiceSessionActive]);
+
+  const handleInterruptVoice = useCallback(async () => {
+    const client = apiRef.current;
+    if (!client || voicePendingRef.current) return;
+    voicePendingRef.current = true;
+    setVoicePending(true);
+    try {
+      await client.interruptVoice();
+      const status = await client.voiceStatus();
+      dispatchVoice({ type: "voice.status", status });
+      setVoiceError(null);
+      await syncPresenceFromCore();
+    } catch (error) {
+      setVoiceError(toTurnError(error).message);
+    } finally {
+      voicePendingRef.current = false;
+      setVoicePending(false);
+    }
+  }, [syncPresenceFromCore]);
+
+  const handleToggleVoiceSettings = useCallback(() => {
+    const next = !voiceSettingsOpen;
+    setVoiceSettingsOpen(next);
+    if (next) void loadVoice(true);
+  }, [loadVoice, voiceSettingsOpen]);
+
+  const handleRefreshVoice = useCallback(() => {
+    void loadVoice(true);
+  }, [loadVoice]);
+
+  const handleUpdateVoiceSettings = useCallback(
+    async (patch: Partial<VoiceSettings>) => {
+      const client = apiRef.current;
+      if (!client || voicePendingRef.current) return;
+      voicePendingRef.current = true;
+      setVoicePending(true);
+      try {
+        const result = await client.updateVoiceSettings(patch);
+        dispatchVoice({ type: "voice.settings", settings: result.settings });
+        setVoiceError(null);
+      } catch (error) {
+        setVoiceError(toTurnError(error).message);
+      } finally {
+        voicePendingRef.current = false;
+        setVoicePending(false);
+      }
+    },
+    [],
+  );
+
+  const handleActivateProfile = useCallback(async (profileId: string) => {
+    const client = apiRef.current;
+    if (!client || voicePendingRef.current) return;
+    voicePendingRef.current = true;
+    setVoicePending(true);
+    try {
+      const profile = await client.activateVoiceProfile(profileId);
+      dispatchVoice({ type: "voice.profile", profile });
+      const status = await client.voiceStatus();
+      dispatchVoice({ type: "voice.status", status });
+      setVoiceError(null);
+    } catch (error) {
+      setVoiceError(toTurnError(error).message);
+    } finally {
+      voicePendingRef.current = false;
+      setVoicePending(false);
+    }
+  }, []);
+
+  const handleDeactivateProfile = useCallback(async () => {
+    const client = apiRef.current;
+    if (!client || voicePendingRef.current) return;
+    voicePendingRef.current = true;
+    setVoicePending(true);
+    try {
+      const status = await client.deactivateVoiceProfile();
+      dispatchVoice({ type: "voice.status", status });
+      setVoiceError(null);
+    } catch (error) {
+      setVoiceError(toTurnError(error).message);
+    } finally {
+      voicePendingRef.current = false;
+      setVoicePending(false);
+    }
+  }, []);
+
+  const handleSelectVoiceDevice = useCallback(async (selection: DeviceSelection) => {
+    const client = apiRef.current;
+    if (!client || voicePendingRef.current) return;
+    voicePendingRef.current = true;
+    setVoicePending(true);
+    try {
+      const result = await client.selectVoiceDevices(selection);
+      dispatchVoice({ type: "voice.settings", settings: result.settings });
+      setVoiceError(null);
+    } catch (error) {
+      setVoiceError(toTurnError(error).message);
+    } finally {
+      voicePendingRef.current = false;
+      setVoicePending(false);
+    }
+  }, []);
+
   // -- render -----------------------------------------------------------------
 
   const activeSummary = conversations.find((item) => item.id === activeId) ?? null;
   const activeOverride: ModeOverride = activeSummary?.mode_override ?? "auto";
   const bannerText = ui.lastError ? ui.lastError.message : shellError;
+  const voiceStatus = voiceUi.status;
+  const voiceLevelBars =
+    voiceStatus && voiceStatus.audio_level.level > 0.01 ?
+       levelToBars(voiceStatus.audio_level.level, 7)
+      : [];
+  const voiceInputLevels = voiceStatus?.audio_level.source === "input" ? voiceLevelBars : [];
+  const voiceProps: ConversationVoice | undefined =
+    voiceStatus ?
+       {
+        status: voiceStatus,
+        levelBars: voiceLevelBars,
+        settingsOpen: voiceSettingsOpen,
+        profiles: voiceUi.profiles,
+        devices: voiceUi.devices,
+        loading: voiceLoading,
+        pending: voicePending,
+        error: voiceError,
+        onToggleSession: () => void handleToggleVoiceSession(),
+        onInterrupt: () => void handleInterruptVoice(),
+        onToggleSettings: handleToggleVoiceSettings,
+        onRefreshVoice: handleRefreshVoice,
+        onUpdateSettings: (patch) => void handleUpdateVoiceSettings(patch),
+        onActivateProfile: (profileId) => void handleActivateProfile(profileId),
+        onDeactivateProfile: () => void handleDeactivateProfile(),
+        onSelectDevice: (selection) => void handleSelectVoiceDevice(selection),
+      }
+    : undefined;
 
   let content: React.ReactNode = null;
   switch (presentation) {
@@ -591,7 +836,17 @@ export default function App() {
       break;
 
     case "listening":
-      content = <ListeningPill />;
+      content = (
+        <ListeningPill
+          state={voiceStatus?.state === "transcribing" ? "transcribing" : "listening"}
+          partial={voiceStatus?.partial_transcript}
+          levels={voiceInputLevels.length > 0 ? voiceInputLevels : undefined}
+          interrupted={voiceStatus?.state === "interrupted"}
+          onStop={
+            voiceStatus?.session.active ? () => void handleToggleVoiceSession() : undefined
+          }
+        />
+      );
       break;
 
     case "pill":
@@ -660,6 +915,7 @@ export default function App() {
           conversations={conversations}
           activeId={activeId}
           creating={creating}
+          voice={voiceProps}
           onDraftChange={setDraft}
           onSubmit={handleSend}
           onModeChange={(value) => void handleModeChange(value)}

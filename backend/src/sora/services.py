@@ -19,7 +19,14 @@ from sora.inference.base import ModelProvider
 from sora.persistence.conversations import ConversationRepository
 from sora.persistence.database import Database
 from sora.persistence.tasks import TaskRepository
+from sora.persistence.voice import (
+    VoiceProfileRepository,
+    VoiceSessionRepository,
+    VoiceSettingsRepository,
+)
 from sora.presence.service import PresenceService
+from sora.voice.profiles import VoiceProfileService
+from sora.voice.service import VoiceService
 
 
 @dataclass(slots=True)
@@ -43,3 +50,9 @@ class Services:
     executor: ExecutionGateway
     planner: Planner
     orchestrator: Orchestrator
+    # Phase 3: Voice MVP & Real-Time Personality
+    voice_profiles: VoiceProfileService
+    voice_profile_repository: VoiceProfileRepository
+    voice_sessions: VoiceSessionRepository
+    voice_settings: VoiceSettingsRepository
+    voice: VoiceService

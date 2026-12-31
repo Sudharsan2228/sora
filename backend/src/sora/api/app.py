@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sora import __version__
-from sora.api.routes import agent, conversations, events, presence, system
+from sora.api.routes import agent, conversations, events, presence, system, voice
 from sora.config import Settings
 from sora.conversation.service import TurnService
 from sora.core.errors import SoraError
@@ -31,8 +31,15 @@ from sora.inference.ollama import OllamaProvider
 from sora.persistence.conversations import ConversationRepository
 from sora.persistence.database import Database
 from sora.persistence.tasks import TaskRepository
+from sora.persistence.voice import (
+    VoiceProfileRepository,
+    VoiceSessionRepository,
+    VoiceSettingsRepository,
+)
 from sora.presence.service import PresenceService
 from sora.services import Services
+from sora.voice.profiles import VoiceProfileService
+from sora.voice.service import VoiceService
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +99,9 @@ async def lifespan(app: FastAPI):
         structured = StructuredGenerator(
             provider, max_repairs=settings.structured_repair_attempts
         )
-        personality = PersonalityController()
+        personality = PersonalityController(
+            stability_turns=settings.voice_mode_stability_turns
+        )
         presence_service = PresenceService(
             events,
             completed_dwell_seconds=settings.presence_completed_dwell_seconds,
@@ -124,6 +133,24 @@ async def lifespan(app: FastAPI):
             workspace_root=workspace_root,
             data_dir=settings.data_dir,
         )
+        # Phase 3: voice worker is spawned lazily on first voice command.
+        voice_profile_repository = VoiceProfileRepository(db)
+        voice_profiles = VoiceProfileService(
+            data_dir=settings.data_dir,
+            repository=voice_profile_repository,
+            events=events,
+        )
+        voice_sessions = VoiceSessionRepository(db)
+        voice_settings = VoiceSettingsRepository(db)
+        voice_service = VoiceService(
+            settings=settings,
+            events=events,
+            repository=repository,
+            presence=presence_service,
+            profiles=voice_profiles,
+            sessions=voice_sessions,
+            settings_repo=voice_settings,
+        )
         turns = TurnService(
             settings=settings,
             repository=repository,
@@ -133,7 +160,9 @@ async def lifespan(app: FastAPI):
             personality=personality,
             presence=presence_service,
             orchestrator=orchestrator,
+            voice=voice_service,
         )
+        voice_service.attach_turns(turns)
         app.state.services = Services(
             settings=settings,
             db=db,
@@ -153,13 +182,24 @@ async def lifespan(app: FastAPI):
             executor=executor,
             planner=planner,
             orchestrator=orchestrator,
+            voice_profiles=voice_profiles,
+            voice_profile_repository=voice_profile_repository,
+            voice_sessions=voice_sessions,
+            voice_settings=voice_settings,
+            voice=voice_service,
         )
         # Phase 2: tasks interrupted by a crash/restart enter `recovering`.
         await orchestrator.recover_interrupted_tasks()
+        # Phase 3: load persisted voice settings and index external profiles.
+        await voice_service.load()
+        await voice_service.profiles.refresh()
         try:
             yield
         finally:
+            # Turns first so in-flight voice speech is cancelled while the
+            # worker connection is still alive; then stop the worker.
             await turns.shutdown()
+            await voice_service.shutdown()
             await orchestrator.shutdown()
             await presence_service.shutdown()
     finally:
@@ -237,5 +277,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(presence.router, prefix="/api/v1")
     app.include_router(events.router, prefix="/api/v1")
     app.include_router(agent.router, prefix="/api/v1")
+    app.include_router(voice.router, prefix="/api/v1")
 
     return app

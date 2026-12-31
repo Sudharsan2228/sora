@@ -96,12 +96,15 @@ def build_converse_messages(
     personality: PersonalityController,
     max_messages: int,
     max_chars: int,
+    repetition: str | None = None,
 ) -> list[ChatMessage]:
     selected = prepare_history(history, max_messages=max_messages, max_chars=max_chars)
     system = CONVERSE_SYSTEM_PROMPT.format(
         mode=mode,
         directive=personality.directive(mode),
     )
+    if repetition:
+        system = f"{system.rstrip()}\n\nANTI-REPETITION:\n{repetition}\n"
     return [ChatMessage(role="system", content=system)] + [
         ChatMessage(role=message.role, content=message.content) for message in selected
     ]

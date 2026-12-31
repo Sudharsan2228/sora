@@ -16,22 +16,23 @@ a test, a build or a recorded smoke check.
 | 1. Core Foundation | Complete | Backend + frontend tests, real-model gate, native shell, frozen sidecar, installer smoke (below) |
 | V0. Voice Feasibility Spike | Complete (spike only) | `docs/benchmarks/voice-v0-benchmark.md`; voice tests 35 passed / 4 skipped |
 | **2. Agent Intelligence & Safety Kernel** | **Complete** | 61 Phase-2 tests; full backend suite 145 passed / 1 skipped; desktop 88 passed; Phase-2 real-model gate passes on the frozen core |
-| 3. Voice MVP | Not started | Phase V0 only; no live worker, playback, wake word or barge-in |
+| **3. Voice MVP & Real-Time Personality** | **Implemented; software-verified — hardware gates pending** | Worker 97 passed / 4 skipped (heavy/HW opt-in); backend 247 passed / 1 skipped; desktop 13 files / 121 passed; Phase 3 section below |
 | 4+. Windows control, memory, dynamic skills, hardening, packaging acceptance | Not started | Phase 2 skills are workspace filesystem skills only |
 
 ### Area status
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Backend core (API, conversation engine, inference adapter, SQLite, auth) | Implemented, tested | `backend/tests` — 145 passing, 1 skipped |
+| Backend core (API, conversation engine, inference adapter, SQLite, auth) | Implemented, tested | `backend/tests` — 247 passing, 1 skipped |
 | Presence state machine + `agent.state` events + WS snapshot | Implemented, tested | unit + integration tests |
 | Agent kernel (planner, DAG, orchestrator, skills, security, approvals, verification, audit, recovery) | Implemented, tested | Phase 2 suites (below) |
-| Island UI (all surfaces, approval decisions, task wording) | Implemented, tested in jsdom | `desktop` vitest suite — 10 files / 88 passing; typecheck clean; production web build succeeds |
+| Island UI (all surfaces, approval decisions, task wording, voice controls/settings) | Implemented, tested in jsdom | `desktop` vitest suite — 13 files / 121 passing; typecheck clean; production web build succeeds |
 | Native Tauri shell (transparent island window, tray, shortcut, autostart, managed core) | Implemented; compiles; runtime-verified (Phase 1 install/uninstall; rebuilt release exe re-smoked after Phase 2) | `cargo build` + release/installer build (below) |
 | Frozen core sidecar (`sora-core.exe`) | Rebuilt for Phase 2 (18.7 MB); smoke + real-model gate passed | Phase-2 gate ran against the frozen exe (below) |
 | Windows release shell (`SORA.exe`) / installer | Phase 1 build verified; rebuilt after Phase 2 (installer smoke not repeated) | see “Phase 1 verification log” |
 | Real Ollama gate | **Passed** (Phase 2 gate, 2026-12-31) | `scripts\real-model-gate.py` on frozen core |
-| Voice capture / wake word / playback in Core | **Not implemented** | Phase 3 |
+| Voice Worker (RPC, VAD/STT, F5-TTS chunks, playback, barge-in, wake-word hook) | Implemented, software-tested with fakes; hardware gates pending | Phase 3 section; `voice/tests` — 97 passing, 4 skipped |
+| Voice in Core + desktop (profiles, settings, sessions, personality, live UI) | Implemented, tested | Phase 3 section — Core 247 passing / 1 skipped, desktop 121 passing |
 | Windows computer control, memory, dynamic skills | **Not implemented** | Phase 4+ |
 | In-app first-run model setup / download UI | **Not implemented** | docs only |
 
@@ -150,8 +151,9 @@ Error codes surfaced by the kernel include `APPROVAL_REQUIRED`,
 `TASK_TERMINAL`, `CAPABILITY_DENIED`, `PATH_*`, `PLAN_*`, `MODEL_*` (shape:
 `{"error": {code, message, details, retryable, trace_id}}`).
 
-`/api/v1/system/info` reports `phase: "agent_kernel"`, `task_execution_enabled:
-true`, `voice_enabled: false`.
+`/api/v1/system/info` reports `phase: "voice_mvp"`, `task_execution_enabled:
+true`, `voice_enabled: <config>` (Phase 3; the default config enables voice).
+The Phase 2 `agent_kernel` value above is historical.
 
 ### Desktop wiring (`desktop/src`)
 
@@ -236,23 +238,146 @@ Command: `backend\.venv\Scripts\python.exe scripts\real-model-gate.py`
 | `dormant` | Yes | hidden |
 | `activated` | Yes (`POST /presence/activate`, hotkey/tray) | expanded conversation |
 | `thinking` | Yes (turn begins) | conversation panel, processing indicator |
-| `speaking` | Yes (turn is streaming) | conversation panel, text stream + ambient waveform strip (labelled: voice playback not enabled) |
+| `speaking` | Yes (turn is streaming; with an active voice session the reply is also spoken) | conversation panel, text stream + speaking strip (live output levels when measured; labelled text-only stream when no voice session is active) |
 | `executing` | Yes (task running; task panel detail is real) | `TaskExecutionPanel` (objective, skill, steps, progress) |
 | `approval_required` | Yes (policy requires approval) | `ApprovalPanel`: real approve/reject via the core, pending/error states |
 | `completed` | Yes (turn/task finished) | success pill; click re-activates |
 | `error` | Yes (turn/task failed, blocked or cancelled) | error panel with message, code, recovery hint, Open conversation / Dismiss |
-| `listening` | **No** — voice worker absent | `ListeningPill`, tested against the event contract only |
+| `listening` | Yes (active voice session; streaming capture and after barge-in) | `ListeningPill`: live partial transcript, measured input levels, transcribing/interrupted variants, end-session button |
 
 The UI never invents states: they only render when a matching `agent.state`
 event arrives through the event socket (or from `/presence`).
 
 ---
 
+## Phase 3 — Voice MVP & Real-Time Personality
+
+Status: **implemented and software-verified**; real-hardware soak, acoustic
+echo, GPU coexistence, wake-word and live latency gates are listed below and
+are **not** claimed.
+
+### Backend (`backend/src/sora`)
+
+- `persistence/migrations/0003_voice.sql` + `persistence/voice.py` — external
+  profile index (`voice_profiles`), persisted worker settings
+  (`voice_settings`) and session history (`voice_sessions`). Profile JSON
+  files remain external under `<data_dir>\voices`; SQLite stores validated
+  metadata/index, not audio.
+- `voice/profiles.py` — stricter Core validation of externally authored
+  profiles: `reference_audio_path` stays inside `<data_dir>`,
+  `consent_recorded` must be true, engine `f5_tts`, language `en`, speed
+  0.5–2.0; create/update/activate/deactivate operations. Validation failures
+  use `VOICE_PROFILE_*` codes.
+- `voice/chunking.py` — `SpeechChunker` turns streamed text into speakable
+  chunks at sentence/clause boundaries (`voice_chunk_min_chars` default 24,
+  `voice_chunk_max_chars` default 220) after cleaning markdown/URLs/whitespace.
+- `voice/worker_client.py` — authenticated loopback RPC client mirroring the
+  protocol constants (the Core never imports `sora_voice`); lazily spawns
+  `voice\.venv\python.exe -m sora_voice.worker` with a per-launch bearer token,
+  and maps transport/protocol failures to `VOICE_WORKER_*` errors.
+- `voice/service.py` — `VoiceService` + `VoiceTurn` epoch bridge:
+  - session lifecycle and worker/device/config orchestration;
+  - `VoiceTurn` feeds reply chunks to the worker tagged with an epoch; barge-in
+    or a manual stop invalidates only speech, never running tasks;
+  - `VoiceTurn.delivery()` adds `{voice_profile_id, spoken, interrupted,
+    interrupted_reason, voice_epoch, chunks_spoken}` to message delivery;
+  - events `voice.session_started/stopped`, `voice.state_changed`,
+    `voice.transcript`, `voice.level`, `voice.interrupted`,
+    `voice.speech_started`, `voice.speech_ended`, `voice.error`,
+    `voice.settings_updated`, `voice.profile_created/updated/activated/deactivated`;
+  - presence: voice turns drive `listening`/`speaking`; protected task states
+    (`executing`, `approval_required`) are never hidden; a finished voice turn
+    returns to listening while the session is active, otherwise completes;
+  - settings validation rejects unknown keys (`VOICE_SETTING_*`, including
+    `VOICE_SETTING_EMPTY` for `{}`); status includes wake-word availability
+    (`WAKE_WORD_UNAVAILABLE` when openWakeWord is absent).
+- REST under `/api/v1/voice` (bearer-protected): `status`, `ping`, `metrics`,
+  profiles list/get/create/update/activate/deactivate, `devices` + select,
+  `settings` GET/PATCH, `session/start`, `session/stop`, `push-to-talk`,
+  `interrupt`. Voice-disabled worker operations return 409 `VOICE_DISABLED`;
+  worker start/connect failures return 503 `VOICE_WORKER_UNAVAILABLE`.
+- `/api/v1/system/info` reports `phase: "voice_mvp"`, `task_execution_enabled:
+  true`, `voice_enabled: <config>`.
+- `conversation/service.py` + `engines/cognitive/personality.py` — personality
+  modes (`casual`, `focus`, `supportive`, `excited`, `explanation`):
+  - explicit user instructions override the model proposal, conversation-
+    scoped, persisting until cleared or the conversation ends;
+  - `stability_turns` (default 2) consecutive differing model proposals are
+    required before an auto mode changes; explicit overrides apply immediately;
+  - anti-repetition tracks recent reply openings and overused stock phrases and
+    injects directives for the next reply;
+  - `PATCH /conversations/{id}` with `mode_override: "auto"` clears an explicit
+    override.
+
+### Voice Worker (`voice/src/sora_voice`)
+
+- `rpc.py`, `worker.py`, `voice_service.py`, `streaming_vad.py`,
+  `audio_playback.py`, `wake_word.py` implement the loopback JSON-lines worker
+  protocol, streaming VAD/STT, chunked F5-TTS pipeline with queued playback,
+  epoch-tagged barge-in/cancellation, measured input/output levels, headset and
+  speaker echo modes and the optional openWakeWord path. Detailed layout, RPC
+  contract and setup are in [`voice/README.md`](../voice/README.md).
+
+### Desktop (`desktop/src`)
+
+- `lib/voice.ts` — voice wire parsers (tolerating legacy `input`/`output`
+  device keys and normalising to `inputs`/`outputs`/`defaultInput`/…),
+  `voiceReducer`, `levelToBars` (measured levels only), settings/device body
+  helpers and truthful status copy.
+- `lib/types.ts`, `lib/api.ts` — voice wire types and REST client for every
+  `/api/v1/voice/*` endpoint; `Delivery` gains the voice delivery fields.
+- `components/VoiceSettingsPanel.tsx` — profiles (invalid ones shown with their
+  Core error and disabled), device selectors that keep an unplugged saved
+  selection visible, echo mode, output volume, speed, barge-in, wake word
+  (disabled with honest reason when unavailable), push-to-talk, partial
+  transcripts, language; refresh/close; disabled and busy states.
+- `components/island/ListeningPill.tsx` — live partial transcript, measured
+  input levels, transcribing/interrupted variants and an end-session button.
+- `components/island/ConversationPanel.tsx` — listening/transcribing/thinking/
+  speaking/interrupted strips, speaking waveform driven only by measured
+  `output` levels, voice error banner, settings panel, footer session/stop/
+  settings controls. When no voice session is active the old speaking strip
+  and text-stream behavior are preserved.
+- `App.tsx` — voice reducer loaded at boot (tolerating an older Core without
+  voice), global `voice.*` dispatch before conversation switching, session
+  start (active conversation)/stop, interrupt + presence resync, lazy device
+  loading, and settings/profile/device handlers. Voice controls render only
+  when `voice.status.enabled`.
+
+### Phase 3 verification
+
+| Suite | Result |
+| --- | --- |
+| Voice fast tests (from `voice/`) | **97 passed, 4 skipped** (skips are opt-in heavy/hardware tests) |
+| Backend (from `backend/`) | **247 passed, 1 skipped** (skip is the elevated-Windows symlink test) |
+| Desktop typecheck | clean |
+| Desktop vitest | **13 files / 121 tests passed** |
+| Desktop production build | succeeds (offline bundle) |
+| Phase 3 backend tests | personality, chunking, profiles, settings, worker client, Core voice service, turn-service integration and voice API integration |
+| Desktop voice tests | `lib/voice.test.ts`, `lib/voiceApi.test.ts`, `VoiceSettingsPanel.test.tsx`, and App voice flows (session, transcripts, levels, barge-in, settings/profile/device, worker failure, disabled voice) |
+
+### Phase 3 remaining gates (not claimed)
+
+- 30–60 min normal/long/rapid/noisy/interrupted conversation soak with real
+  audio devices;
+- GPU/VRAM coexistence with Ollama during live voice playback and swap;
+- real microphone/speaker acoustic echo measurement and barge-in
+  false-trigger/echo behaviour in both `headset` and `speaker` modes;
+- wake-word detection with `openwakeword` installed and a chosen model
+  (currently not installed in `voice/.venv`, reported as
+  `WAKE_WORD_UNAVAILABLE`);
+- live end-to-end latency/underrun measurement with real audio hardware;
+- a user-owned F5 reference recording with recorded consent (the current
+  `voice_spike` reference is synthetic SAPI Zira).
+
+---
+
 ## Voice V0 — feasibility spike
 
 Separate environment (`voice/.venv`, Python 3.12); the Core never imports it.
-V0 remains a **spike**: WAV-only, no RPC worker, no playback, no wake word, no
-barge-in. Full numbers, per-trial detail and limits:
+V0 was the **feasibility spike** (WAV-only, no RPC worker/playback/barge-in);
+Phase 3 above now builds the worker/playback/barge-in on top of these measured
+components. Full numbers, per-trial detail and limits:
 [`docs/benchmarks/voice-v0-benchmark.md`](benchmarks/voice-v0-benchmark.md)
 (machine-readable: `docs/benchmarks/voice-v0-results.json`). Licenses, model
 provenance and the synthetic-reference consent position:
@@ -276,8 +401,9 @@ Key measured findings (8 benchmark trials, RTX 3050 6 GB Laptop, 25.4 GB RAM):
   SHA-256 recorded) — not a production voice; real user voice needs a
   user-owned reference and consent.
 
-Voice unit tests: `cd voice; .venv\Scripts\python.exe -m pytest -q` →
-**35 passed, 4 skipped** (skipped = real-model/heavy checks not selected).
+V0 baseline voice tests at the time of the spike: **35 passed, 4 skipped**
+(skipped = real-model/heavy checks not selected). The current suite (including
+the Phase 3 worker/RPC/VAD/service tests) is 97 passed, 4 skipped.
 
 ---
 
@@ -408,21 +534,35 @@ Voice unit tests: `cd voice; .venv\Scripts\python.exe -m pytest -q` →
 
 ## Verification log (current)
 
-- Backend (all tests): `cd backend; .venv\Scripts\python.exe -m pytest -q`
-  → **145 passed, 1 skipped** (the skip is the symlink-creation
-  reparse-point test in `test_phase2_security.py`, which Windows refuses
-  without elevation; the junction/other reparse checks still run).
-- Phase 2 suites: planner 19, security 5, skills 4, audit repository 4,
-  agent integration 25, API integration 4 — **61 passing**.
-- Desktop: `cd desktop; npm run typecheck` clean; `npx vitest run` →
-  **10 files / 88 tests passed**; `npm run build` succeeds.
-- Voice: `cd voice; .venv\Scripts\python.exe -m pytest -q` → **35 passed,
-  4 skipped**.
-- Frozen core: rebuilt with `scripts\build-core.ps1 -SkipInstall` →
+- **Phase 3 current verification (2026-12-31):**
+  - Backend (all tests): `cd backend; .venv\Scripts\python.exe -m pytest -o
+    addopts="" -q` → **247 passed, 1 skipped** in 100.15 s (the skip is the
+    symlink-creation reparse-point test in `test_phase2_security.py`, which
+    Windows refuses without elevation; the junction/other reparse checks still
+    run).
+  - Voice (fast tests): `cd voice; .venv\Scripts\python.exe -m pytest -q` →
+    **97 passed, 4 skipped** (skips are the opt-in real-model/hardware tests;
+    `SORA_VOICE_HEAVY_TESTS` / `SORA_VOICE_HW_TESTS` were not selected).
+  - Desktop: `npm run typecheck` clean; `npm test` → **13 files / 121 tests
+    passed**; `npm run build` succeeds (offline bundle, no CDN assets).
+  - Full gate: `powershell -NoProfile -ExecutionPolicy Bypass -File
+    scripts\check.ps1` → **All checks passed** on 2026-12-31 after the Phase 3
+    changes (backend 247 passed / 1 skipped, voice 97 passed / 4 skipped,
+    desktop typecheck, 13 files / 121 tests, production build).
+  - **Not re-run for Phase 3:** frozen sidecar rebuild, real-model gate,
+    installer/distribution rebuild, whole-app native smoke, and all real
+    audio-hardware gates. The frozen core / installer entries below are
+    retained Phase 2 evidence only.
+- Phase 2 suites (retained, included in the full suite): planner 19,
+  security 5, skills 4, audit repository 4, agent integration 25, API
+  integration 4 — **61 passing**.
+- Phase 2 desktop baseline was **10 files / 88 tests**; Phase 2 voice was **35
+  passed, 4 skipped**; Phase 2 backend was **145 passed, 1 skipped**.
+- Frozen core (Phase 2): rebuilt with `scripts\build-core.ps1 -SkipInstall` →
   `desktop\src-tauri\resources\backend\sora-core.exe` (18.7 MB, SHA-256
   `BE34495D…0EDF5F`).
-- Real-model gate (frozen core, real Ollama + `qwen3.5:4b`): **PASS** — see
-  “Real-model gate” above.
+- Real-model gate (Phase 2 frozen core, real Ollama + `qwen3.5:4b`): **PASS**
+  — see “Real-model gate” above. Not re-run for Phase 3.
 - Distribution rebuilt after Phase 2 (`scripts\build-installer.ps1 -SkipCore
   -SkipTests`): `dist\SORA.exe` (9.1 MB), `dist\SORA_Setup.exe` (20.7 MB) and
   `dist\backend\sora-core.exe` (identical hash to the frozen core). Release
@@ -432,7 +572,7 @@ Voice unit tests: `cd voice; .venv\Scripts\python.exe -m pytest -q` →
   contained `sora.db`, WAL files and the new `workspace\` directory; graceful
   close exited 0 and the port was released. The silent install/uninstall
   smoke was not repeated on the rebuilt installer (Phase 1 result above).
-- Flakiness found and fixed while running the suite under load: a few
+- Phase 2 flakiness found and fixed while running the suite under load: a few
   integration tests read the conversation immediately after the task row
   reached its terminal status, racing the orchestrator’s background append
   of the final assistant message. They now wait for the `task_final: true`
@@ -443,10 +583,9 @@ Voice unit tests: `cd voice; .venv\Scripts\python.exe -m pytest -q` →
   `scripts\check.ps1` gate was re-run on the same final tree: **all checks
   passed** (backend 145/1 skipped, voice 35/4 skipped, desktop typecheck
   clean, 10 files / 88 tests, production build).
-- Full gate: `powershell -NoProfile -ExecutionPolicy Bypass -File
-  scripts\check.ps1` — passed on 2026-12-31 after the Phase 2 changes
-  (backend 145 passed / 1 skipped, voice 35 passed / 4 skipped, desktop
-  typecheck, 10 files / 88 tests, production build).
+- Phase 2 full gate (historical): `scripts\check.ps1` — passed on 2026-12-31
+  with backend 145 passed / 1 skipped, voice 35 passed / 4 skipped, desktop
+  typecheck, 10 files / 88 tests, production build.
 
 ---
 
@@ -468,10 +607,14 @@ Voice unit tests: `cd voice; .venv\Scripts\python.exe -m pytest -q` →
   deterministic fake-Ollama integration tests, not with every real model.
 - Only one model role exists (`SORA_MODEL`); separate decision/chat/planner
   models are not implemented.
-- No live voice worker, microphone capture, wake word or audio playback in the
-  app; V0 is a benchmarked spike. F5-TTS quality was checked by ASR
-  round-trip WER only; the reference voice is synthetic SAPI Zira, not a
-  production voice.
+- Voice MVP is software-verified but the Phase 3 hardware gates are not yet
+  run: no recorded 30–60 min soak, GPU/VRAM coexistence during live playback,
+  real acoustic echo / barge-in false-trigger measurement, live latency /
+  underrun measurement, or wake-word test (openWakeWord is not installed and
+  the worker reports `WAKE_WORD_UNAVAILABLE`; push-to-talk is the fallback).
+  F5-TTS quality was checked by ASR round-trip WER only; the current reference
+  voice is synthetic SAPI Zira, not a production voice, and a real user-owned
+  reference with consent is still needed.
 - No memory (episodic/semantic) and no in-app model download/setup UI.
 - Windows 10 and multi-monitor / mixed-DPI hardware were not available for
   physical testing; anchor validation is covered by pure-helper tests only.

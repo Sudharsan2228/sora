@@ -6,13 +6,23 @@ import type {
   ApprovalDecisionResult,
   ConversationDetail,
   ConversationSummary,
+  DeviceSelection,
   Health,
   MessageAccepted,
   ModeOverride,
   PresenceOut,
   SystemInfo,
   TurnError,
+  VoiceDeviceSelectResult,
+  VoiceDevices,
+  VoiceInterruptResult,
+  VoicePingResult,
+  VoiceProfile,
+  VoiceSettings,
+  VoiceSettingsUpdateResult,
+  VoiceStatus,
 } from "./types";
+import { deviceSelectionBody, parseVoiceDevices, settingsPatch } from "./voice";
 
 export interface RuntimeConfig {
   apiBaseUrl: string;
@@ -240,5 +250,83 @@ export class SoraApi {
         body: JSON.stringify({ decision }),
       },
     );
+  }
+
+  // -- Voice ----------------------------------------------------------------
+
+  voiceStatus(): Promise<VoiceStatus> {
+    return this.request<VoiceStatus>("/voice/status");
+  }
+
+  voiceProfiles(): Promise<VoiceProfile[]> {
+    return this.request<VoiceProfile[]>("/voice/profiles");
+  }
+
+  activateVoiceProfile(profileId: string): Promise<VoiceProfile> {
+    return this.request<VoiceProfile>(`/voice/profiles/${encodeURIComponent(profileId)}/activate`, {
+      method: "POST",
+    });
+  }
+
+  deactivateVoiceProfile(): Promise<VoiceStatus> {
+    return this.request<VoiceStatus>("/voice/profiles/deactivate", { method: "POST" });
+  }
+
+  async voiceDevices(): Promise<VoiceDevices> {
+    const raw = await this.request<unknown>("/voice/devices");
+    const devices = parseVoiceDevices(raw);
+    if (!devices) throw new SoraApiError("Voice devices response was malformed.", { status: 0, code: "VOICE_DEVICE_LIST_FAILED" });
+    return devices;
+  }
+
+  selectVoiceDevices(selection: DeviceSelection): Promise<VoiceDeviceSelectResult> {
+    return this.request<VoiceDeviceSelectResult>("/voice/devices/select", {
+      method: "POST",
+      body: JSON.stringify(deviceSelectionBody(selection)),
+    });
+  }
+
+  voiceSettings(): Promise<VoiceSettings> {
+    return this.request<VoiceSettings>("/voice/settings");
+  }
+
+  updateVoiceSettings(patch: Partial<VoiceSettings>): Promise<VoiceSettingsUpdateResult> {
+    return this.request<VoiceSettingsUpdateResult>("/voice/settings", {
+      method: "PATCH",
+      body: JSON.stringify(settingsPatch(patch)),
+    });
+  }
+
+  startVoiceSession(
+    conversationId?: string | null,
+    activation: "manual" | "push_to_talk" | "wake_word" = "manual",
+  ): Promise<VoiceStatus> {
+    const body: Record<string, unknown> = { activation };
+    if (conversationId) body.conversation_id = conversationId;
+    return this.request<VoiceStatus>("/voice/session/start", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  stopVoiceSession(): Promise<VoiceStatus> {
+    return this.request<VoiceStatus>("/voice/session/stop", { method: "POST" });
+  }
+
+  pushToTalk(conversationId?: string | null): Promise<VoiceStatus> {
+    const body: Record<string, unknown> = {};
+    if (conversationId) body.conversation_id = conversationId;
+    return this.request<VoiceStatus>("/voice/push-to-talk", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  interruptVoice(): Promise<VoiceInterruptResult> {
+    return this.request<VoiceInterruptResult>("/voice/interrupt", { method: "POST" });
+  }
+
+  pingVoice(): Promise<VoicePingResult> {
+    return this.request<VoicePingResult>("/voice/ping", { method: "POST" });
   }
 }

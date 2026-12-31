@@ -20,13 +20,17 @@ async def test_migrations_are_applied_once_and_survive_reopen(tmp_path: Path) ->
     path = tmp_path / "sora.db"
     db = await _fresh_db(path)
     rows = await db.fetchall("SELECT version FROM schema_migrations")
-    assert [row["version"] for row in rows] == ["0001_initial", "0002_agent_kernel"]
+    assert [row["version"] for row in rows] == [
+        "0001_initial",
+        "0002_agent_kernel",
+        "0003_voice",
+    ]
     await db.execute("INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('c1', 't', 'now', 'now')")
     await db.close()
 
     reopened = await _fresh_db(path)
     versions = await reopened.fetchall("SELECT version FROM schema_migrations")
-    assert len(versions) == 2
+    assert len(versions) == 3
     conversation = await reopened.fetchone("SELECT * FROM conversations WHERE id = 'c1'")
     assert conversation is not None
     await reopened.close()

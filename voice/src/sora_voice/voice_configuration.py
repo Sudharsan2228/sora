@@ -117,11 +117,22 @@ def load_profile(
             "VOICE_PROFILE_UNREADABLE",
             f"Voice profile is not valid JSON: {profile_path}: {error}",
         ) from error
+    return parse_profile(raw, data_root=data_root, verify_audio=verify_audio)
+
+
+def parse_profile(
+    raw: Any,
+    *,
+    data_root: str | Path | None = None,
+    verify_audio: bool = True,
+) -> VoiceProfile:
+    """Validate an already-parsed profile mapping (used by the loader and RPC)."""
+
     if not isinstance(raw, dict):
         raise VoiceProfileError(
             "VOICE_PROFILE_SHAPE", "Voice profile root must be a JSON object."
         )
-
+    raw = dict(raw)
     for key in _REQUIRED_FIELDS:
         if key not in raw:
             raise VoiceProfileError(

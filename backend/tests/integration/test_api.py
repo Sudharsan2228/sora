@@ -65,15 +65,15 @@ async def test_protected_routes_require_bearer_token(make_settings) -> None:
         assert wrong.json()["error"]["code"] == "UNAUTHORIZED"
 
 
-async def test_system_info_reports_agent_kernel_limits(make_settings) -> None:
+async def test_system_info_reports_voice_mvp_limits(make_settings) -> None:
     async with run_app(make_settings()) as h:
         info = await h.client.get("/api/v1/system/info", headers=AUTH)
         assert info.status_code == 200
         body = info.json()
         assert body["app"] == "SORA"
-        assert body["phase"] == "agent_kernel"
+        assert body["phase"] == "voice_mvp"
         assert body["task_execution_enabled"] is True
-        assert body["voice_enabled"] is False
+        assert body["voice_enabled"] is True
         assert body["max_user_message_chars"] == 8000
         assert body["workspace_root"] == str(h.settings.workspace_path)
         assert h.settings.workspace_path.is_dir()

@@ -910,6 +910,295 @@ describe("SORA Dynamic Island shell", () => {
   });
 });
 
+describe("SORA voice surfaces", () => {
+  it("starts a session, streams transcripts, shows live levels, interrupts speech and returns to listening", async () => {
+    const { user, socket } = await bootApp();
+    await wake();
+
+    const controls = await screen.findByTestId("voice-controls");
+    expect(within(controls).getByTestId("voice-controls-status")).toHaveTextContent(
+      "Voice Worker starts on first use",
+    );
+    await user.click(within(controls).getByRole("button", { name: "Start voice session" }));
+
+    await waitFor(() =>
+      expect(
+        core.requests.some(
+          (request) =>
+            request.method === "POST" && request.path === "/api/v1/voice/session/start",
+        ),
+      ).toBe(true),
+    );
+    const startRequest = core.requests.find((request) => request.path === "/api/v1/voice/session/start");
+    expect(startRequest?.authorization).toBe(`Bearer ${TEST_TOKEN}`);
+    expect(startRequest?.body).toEqual({ activation: "manual", conversation_id: "cnv_1" });
+
+    // The fake mirrors the Core: a session start moves presence to listening,
+    // so the island contracts to the compact pill with a real stop control.
+    const pill = await screen.findByTestId("listening-pill");
+    expect(pill).toHaveAttribute("data-voice-state", "listening");
+    expect(within(pill).getByTestId("listening-subtitle")).toHaveTextContent(
+      "Speak — SORA is capturing your voice",
+    );
+    expect(within(pill).getByRole("button", { name: "End voice session" })).toBeEnabled();
+
+    act(() => {
+      socket.serverSend(
+        makeEvent({
+          type: "voice.transcript",
+          seq: nextSeq(),
+          payload: { kind: "partial", text: "hello sora", utterance_id: "utt_1" },
+        }),
+      );
+      socket.serverSend(
+        makeEvent({
+          type: "voice.level",
+          seq: nextSeq(),
+          payload: { source: "input", level: 0.6 },
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("listening-subtitle")).toHaveTextContent("hello sora"),
+    );
+    const listeningWave = within(pill).getByTestId("waveform");
+    expect(listeningWave).toHaveAttribute("data-audio", "live");
+    expect(listeningWave.querySelectorAll(".waveform__bar--live")).toHaveLength(7);
+
+    // Authoritative final transcript opens a normal turn; the voice state
+    // follows into thinking and then speaking with output-only levels.
+    act(() => {
+      socket.serverSend(
+        makeEvent({
+          type: "voice.transcript",
+          seq: nextSeq(),
+          payload: {
+            kind: "final",
+            text: "Hello Sora",
+            utterance_id: "utt_1",
+            turn_id: "trn_1",
+            conversation_id: "cnv_1",
+            speech_ms: 900,
+          },
+        }),
+      );
+    });
+    emitState(socket, "thinking", { conversationId: "cnv_1", turnId: "trn_1" });
+    await screen.findByTestId("conversation-panel");
+    expect(screen.getByTestId("agent-state-label")).toHaveTextContent("Thinking");
+
+    act(() => {
+      socket.serverSend(
+        makeEvent({
+          type: "voice.speech_started",
+          seq: nextSeq(),
+          payload: { epoch: 1, turn_id: "trn_1", chunk_id: "c1" },
+        }),
+      );
+    });
+    emitState(socket, "speaking", { conversationId: "cnv_1", turnId: "trn_1" });
+    const speaking = await screen.findByTestId("speaking-strip");
+    expect(within(speaking).getByTestId("waveform")).toHaveAttribute("data-tone", "speaking");
+    // The earlier input level must not be presented as playback audio.
+    expect(within(speaking).getByTestId("waveform")).toHaveAttribute("data-audio", "ambient");
+    expect(speaking).toHaveTextContent("Voice reply playing — waiting for audio levels");
+    expect(within(speaking).getByRole("button", { name: "Stop speaking" })).toBeEnabled();
+
+    act(() => {
+      socket.serverSend(
+        makeEvent({
+          type: "voice.level",
+          seq: nextSeq(),
+          payload: { source: "output", level: 0.8 },
+        }),
+      );
+    });
+    await waitFor(() => {
+      const wave = within(screen.getByTestId("speaking-strip")).getByTestId("waveform");
+      expect(wave).toHaveAttribute("data-audio", "live");
+      expect(wave.querySelectorAll(".waveform__bar--live")).toHaveLength(7);
+    });
+    expect(screen.getByTestId("speaking-strip")).toHaveTextContent("Live audio");
+
+    // Barge-in / explicit stop: stops speech, not tasks; the island returns to
+    // listening and shows the interrupted state until new speech arrives.
+    await user.click(screen.getByRole("button", { name: "Stop speaking" }));
+    await waitFor(() =>
+      expect(
+        core.requests.some(
+          (request) => request.method === "POST" && request.path === "/api/v1/voice/interrupt",
+        ),
+      ).toBe(true),
+    );
+    const interruptedPill = await screen.findByTestId("listening-pill");
+    await waitFor(() => expect(interruptedPill).toHaveAttribute("data-voice-state", "interrupted"));
+    expect(within(interruptedPill).getByTestId("listening-subtitle")).toHaveTextContent(
+      "Stopped — speak again when ready",
+    );
+    expect(within(interruptedPill).getByRole("button", { name: "End voice session" })).toBeEnabled();
+
+    // A late worker state transition does not erase the interrupted notice.
+    act(() => {
+      socket.serverSend(
+        makeEvent({
+          type: "voice.state_changed",
+          seq: nextSeq(),
+          payload: { state: "listening", previous: "speaking" },
+        }),
+      );
+    });
+    expect(screen.getByTestId("listening-pill")).toHaveAttribute("data-voice-state", "interrupted");
+
+    act(() => {
+      socket.serverSend(
+        makeEvent({
+          type: "voice.transcript",
+          seq: nextSeq(),
+          payload: { kind: "partial", text: "second question", utterance_id: "utt_2" },
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("listening-subtitle")).toHaveTextContent("second question"),
+    );
+    expect(screen.getByTestId("listening-pill")).toHaveAttribute("data-voice-state", "listening");
+
+    // Ending the session from the pill settles presence back to completed.
+    await user.click(screen.getByRole("button", { name: "End voice session" }));
+    await waitFor(() =>
+      expect(
+        core.requests.some(
+          (request) => request.method === "POST" && request.path === "/api/v1/voice/session/stop",
+        ),
+      ).toBe(true),
+    );
+    const done = await screen.findByTestId("completed-pill");
+    expect(done).toHaveTextContent("Done");
+    expect(core.voiceSessionActive).toBe(false);
+  });
+
+  it("loads devices, activates a profile and persists voice settings from the panel", async () => {
+    const { user } = await bootApp();
+    await wake();
+
+    await user.click(screen.getByRole("button", { name: "Voice settings" }));
+    const panel = await screen.findByTestId("voice-settings-panel");
+    expect(screen.getByRole("button", { name: "Voice settings" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    // Opening the panel lazily fetches profiles and the worker device list.
+    await screen.findByRole("option", { name: "Fake Microphone" });
+    expect(within(panel).getByRole("option", { name: "Fake Headphones" })).toBeInTheDocument();
+
+    const profileChip = within(panel).getByRole("radio", { name: /Fake Reference Voice/ });
+    await user.click(profileChip);
+    await waitFor(() => expect(core.voiceActiveProfileId).toBe("voice_spike"));
+    await waitFor(() =>
+      expect(within(panel).getByRole("radio", { name: /Fake Reference Voice/ })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
+    expect(within(panel).getByTestId("voice-worker-status")).toHaveTextContent(
+      "Voice Worker ready · v0.1.0-fake",
+    );
+
+    await user.selectOptions(within(panel).getByLabelText("Microphone"), "0");
+    await waitFor(() => expect(core.voiceSettings.input_device).toBe(0));
+    await waitFor(() => expect(within(panel).getByLabelText("Microphone")).toBeEnabled());
+    expect(within(panel).getByLabelText("Microphone")).toHaveValue("0");
+    expect(
+      core.requests.filter((request) => request.path === "/api/v1/voice/devices/select").at(-1)?.body,
+    ).toEqual({ input: 0 });
+
+    await user.selectOptions(within(panel).getByLabelText("Echo handling"), "speaker");
+    await waitFor(() => expect(core.voiceSettings.echo_mode).toBe("speaker"));
+    await waitFor(() => expect(within(panel).getByLabelText("Echo handling")).toBeEnabled());
+    expect(
+      core.requests.filter((request) => request.path === "/api/v1/voice/settings").at(-1)?.body,
+    ).toEqual({ echo_mode: "speaker" });
+
+    fireEvent.change(within(panel).getByLabelText("Speech speed"), { target: { value: "1.25" } });
+    await waitFor(() => expect(core.voiceSettings.speed).toBe(1.25));
+    await waitFor(() => expect(within(panel).getByLabelText("Speech speed")).toBeEnabled());
+    expect(within(panel).getByText("1.25×")).toBeInTheDocument();
+
+    fireEvent.change(within(panel).getByLabelText("Output volume"), { target: { value: "0.5" } });
+    await waitFor(() => expect(core.voiceSettings.output_volume).toBe(0.5));
+    await waitFor(() => expect(within(panel).getByLabelText("Output volume")).toBeEnabled());
+    const lastPatch = core.requests
+      .filter((request) => request.method === "PATCH" && request.path === "/api/v1/voice/settings")
+      .at(-1);
+    expect(lastPatch?.body).toEqual({ output_volume: 0.5 });
+
+    await user.click(within(panel).getByLabelText("Push-to-talk"));
+    await waitFor(() => expect(core.voiceSettings.push_to_talk_enabled).toBe(false));
+    await waitFor(() => expect(within(panel).getByLabelText("Push-to-talk")).toBeEnabled());
+    expect(within(panel).getByLabelText("Wake word")).toBeDisabled();
+
+    const deviceFetches = () =>
+      core.requests.filter(
+        (request) => request.method === "GET" && request.path === "/api/v1/voice/devices",
+      ).length;
+    const beforeRefresh = deviceFetches();
+    await user.click(within(panel).getByRole("button", { name: "Refresh voice devices" }));
+    await waitFor(() => expect(deviceFetches()).toBe(beforeRefresh + 1));
+
+    await user.click(within(panel).getByRole("radio", { name: "No profile (text only)" }));
+    await waitFor(() => expect(core.voiceActiveProfileId).toBeNull());
+    await waitFor(() =>
+      expect(within(panel).getByRole("radio", { name: "No profile (text only)" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      ),
+    );
+
+    await user.click(within(panel).getByRole("button", { name: "Close voice settings" }));
+    expect(screen.queryByTestId("voice-settings-panel")).not.toBeInTheDocument();
+  });
+
+  it("surfaces a worker start failure without pretending the session started", async () => {
+    const { user } = await bootApp();
+    await wake();
+    core.failNextWith(
+      503,
+      "VOICE_WORKER_UNAVAILABLE",
+      "The SORA Voice Worker could not be started: model missing.",
+    );
+
+    const talk = await screen.findByRole("button", { name: "Start voice session" });
+    expect(talk).toHaveAttribute("aria-pressed", "false");
+    await user.click(talk);
+
+    const banner = await screen.findByTestId("voice-error-banner");
+    expect(banner).toHaveAttribute("role", "alert");
+    expect(banner).toHaveTextContent("The SORA Voice Worker could not be started: model missing.");
+    expect(core.requests.filter((request) => request.path === "/api/v1/voice/session/start")).toHaveLength(1);
+    expect(screen.queryByTestId("listening-pill")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Start voice session" })).toBeEnabled(),
+    );
+    expect(screen.getByRole("button", { name: "Start voice session" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+    expect(core.voiceSessionActive).toBe(false);
+  });
+
+  it("hides voice controls when the core reports voice disabled", async () => {
+    core.voiceEnabled = false;
+    await bootApp();
+    await wake();
+    expect(screen.queryByTestId("voice-controls")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Start voice session" })).not.toBeInTheDocument();
+    // No voice session is possible, so no worker is spawned by the UI.
+    expect(core.requests.some((request) => request.path.includes("/voice/devices"))).toBe(false);
+    expect(screen.getByLabelText("Message Sora")).toBeInTheDocument();
+  });
+});
+
 describe("SORA island boot failures", () => {
   it("explains a missing token in the error panel and recovers when a retry succeeds", async () => {
     vi.stubEnv("VITE_SORA_API_TOKEN", "");

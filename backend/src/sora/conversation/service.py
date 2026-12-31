@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sora.config import Settings
 from sora.core.errors import ModelError, SoraError, StructuredOutputError
 from sora.core.events import EventBus
-from sora.engines.cognitive.personality import PersonalityController
+from sora.engines.cognitive.personality import (
+    OVERRIDE_CLEAR,
+    PersonalityController,
+    detect_explicit_override,
+)
 from sora.engines.cognitive.prompts import (
     build_converse_messages,
     build_decision_messages,
@@ -19,6 +23,9 @@ from sora.inference.base import ModelProvider
 from sora.persistence.conversations import ConversationRepository
 from sora.presence.service import PresenceService
 from sora.schemas import ConversationSummary, MessageOut, Mode
+
+if TYPE_CHECKING:
+    from sora.voice.service import VoiceService, VoiceTurn
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +44,7 @@ class TurnService:
         personality: PersonalityController,
         presence: PresenceService,
         orchestrator: Orchestrator,
+        voice: "VoiceService | None" = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
@@ -46,7 +54,46 @@ class TurnService:
         self.personality = personality
         self.presence = presence
         self.orchestrator = orchestrator
+        self.voice = voice
         self._tasks: set[asyncio.Task[None]] = set()
+
+    def attach_voice(self, voice: "VoiceService | None") -> None:
+        self.voice = voice
+
+    async def _apply_explicit_override(
+        self, conversation: ConversationSummary, content: str
+    ) -> Mode | None:
+        """Persist an explicit spoken/text mode instruction before routing.
+
+        "Focus mode" or "explain in detail" changes the conversation override
+        immediately; "auto mode" clears it. Ordinary phrases like "focus on
+        the second point" do not match.
+        """
+
+        override = conversation.mode_override
+        explicit = detect_explicit_override(content)
+        if explicit is None:
+            return override
+        if explicit == OVERRIDE_CLEAR:
+            if override is not None:
+                updated = await self.repository.update_mode_override(conversation.id, None)
+                if updated is not None:
+                    await self.events.publish(
+                        "conversation.updated",
+                        {"conversation": updated.model_dump(mode="json"), "reason": "explicit_mode_auto"},
+                        conversation_id=conversation.id,
+                    )
+            self.personality.clear_override(conversation.id)
+            return None
+        if explicit != override:
+            updated = await self.repository.update_mode_override(conversation.id, explicit)
+            if updated is not None:
+                await self.events.publish(
+                    "conversation.updated",
+                    {"conversation": updated.model_dump(mode="json"), "reason": "explicit_mode"},
+                    conversation_id=conversation.id,
+                )
+        return explicit
 
     def submit(self, conversation: ConversationSummary, user_message: MessageOut) -> None:
         task = asyncio.create_task(
@@ -90,9 +137,13 @@ class TurnService:
         turn_id = user_message.turn_id
         effective_mode: Mode | None = conversation.mode_override
         parts: list[str] = []
+        voice_turn: "VoiceTurn | None" = (
+            self.voice.turn_for(turn_id) if self.voice is not None else None
+        )
 
         try:
             await self.presence.turn_begin(conversation_id=conversation_id, turn_id=turn_id)
+            mode_override = await self._apply_explicit_override(conversation, user_message.content)
             await self.events.publish(
                 "turn.started",
                 {"message_id": user_message.id},
@@ -116,7 +167,11 @@ class TurnService:
                 schema_name="turn_decision",
                 temperature=self.settings.decision_temperature,
             )
-            effective_mode = self.personality.resolve(decision.mode, conversation.mode_override)
+            effective_mode = self.personality.resolve_for_conversation(
+                conversation_id, decision.mode, mode_override
+            )
+            if voice_turn is not None:
+                voice_turn.mode = effective_mode
 
             await self.events.publish(
                 "assistant.started",
@@ -146,6 +201,9 @@ class TurnService:
                 )
                 terminal = final.status in ("completed", "failed", "blocked", "cancelled")
                 awaiting_approval = final.status == "awaiting_approval"
+                if voice_turn is not None:
+                    await voice_turn.feed(content)
+                    await voice_turn.finish()
                 delivery = {
                     "mode": effective_mode,
                     "route": "task",
@@ -157,6 +215,8 @@ class TurnService:
                     "voice_profile_id": None,
                     "spoken": False,
                 }
+                if voice_turn is not None:
+                    delivery.update(voice_turn.delivery())
                 if awaiting_approval:
                     # The turn is over, but the task is still active and needs
                     # the user. Publish the approval state before the transcript
@@ -179,19 +239,21 @@ class TurnService:
                     turn_id=turn_id,
                     task_id=task.id,
                 )
-                if not awaiting_approval:
+                if not awaiting_approval and voice_turn is None:
                     await self.presence.turn_completed(
                         conversation_id=conversation_id, turn_id=turn_id
                     )
                 return
 
-            await self.presence.turn_streaming(conversation_id=conversation_id, turn_id=turn_id)
+            if voice_turn is None:
+                await self.presence.turn_streaming(conversation_id=conversation_id, turn_id=turn_id)
             messages = build_converse_messages(
                 history,
                 mode=effective_mode,
                 personality=self.personality,
                 max_messages=self.settings.context_max_messages,
                 max_chars=self.settings.context_max_chars,
+                repetition=self.personality.repetition_directives(conversation_id),
             )
             async for delta in self.provider.stream_text(
                 messages, temperature=self.settings.converse_temperature
@@ -205,6 +267,10 @@ class TurnService:
                     conversation_id=conversation_id,
                     turn_id=turn_id,
                 )
+                if voice_turn is not None:
+                    # Text streaming never blocks on synthesis: the chunker only
+                    # enqueues complete phrases, and the worker hand-off is quick.
+                    await voice_turn.feed(delta)
 
             content = "".join(parts).strip()
             if not content:
@@ -214,12 +280,17 @@ class TurnService:
                     retryable=True,
                 )
 
+            self.personality.note_reply(conversation_id, content)
+            if voice_turn is not None:
+                await voice_turn.finish()
             delivery = {
                 "mode": effective_mode,
                 "route": "converse",
                 "voice_profile_id": None,
                 "spoken": False,
             }
+            if voice_turn is not None:
+                delivery.update(voice_turn.delivery())
             message = await self.repository.add_assistant_message(
                 conversation_id,
                 turn_id,
@@ -234,8 +305,11 @@ class TurnService:
                 conversation_id=conversation_id,
                 turn_id=turn_id,
             )
-            await self.presence.turn_completed(conversation_id=conversation_id, turn_id=turn_id)
+            if voice_turn is None:
+                await self.presence.turn_completed(conversation_id=conversation_id, turn_id=turn_id)
         except asyncio.CancelledError:
+            if voice_turn is not None and not voice_turn.finished:
+                await voice_turn.abort("cancelled")
             raise
         except Exception as exc:
             await self._fail_turn(
@@ -244,6 +318,7 @@ class TurnService:
                 mode=effective_mode,
                 partial_content="".join(parts),
                 exc=exc,
+                voice_turn=voice_turn,
             )
 
     async def _fail_turn(
@@ -254,10 +329,16 @@ class TurnService:
         mode: Mode | None,
         partial_content: str,
         exc: Exception,
+        voice_turn: "VoiceTurn | None" = None,
     ) -> None:
         public_error = self._public_error(exc)
         message: MessageOut | None = None
         delivery: dict[str, Any] | None = None
+        if voice_turn is not None and not voice_turn.finished:
+            try:
+                await voice_turn.abort("turn_failed")
+            except Exception:
+                logger.debug("could not abort voice speech after turn failure", exc_info=True)
         if mode is not None:
             delivery = {
                 "mode": mode,
@@ -265,6 +346,8 @@ class TurnService:
                 "voice_profile_id": None,
                 "spoken": False,
             }
+            if voice_turn is not None:
+                delivery.update(voice_turn.delivery())
         try:
             message = await self.repository.add_assistant_message(
                 conversation_id,

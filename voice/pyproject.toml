@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sora-voice"
-version = "0.1.0"
+version = "0.2.0"
 description = "SORA Voice Worker: local capture, VAD, whisper.cpp STT and F5-TTS synthesis."
 requires-python = ">=3.12,<3.13"
 dependencies = [

@@ -30,6 +30,10 @@ export interface Delivery {
   task_final?: boolean;
   voice_profile_id?: string | null;
   spoken?: boolean;
+  interrupted?: boolean;
+  interrupted_reason?: string | null;
+  voice_epoch?: number;
+  chunks_spoken?: number;
 }
 
 export interface Message {
@@ -198,4 +202,178 @@ export interface ApprovalDetail {
   title: string;
   summary: string;
   risk: string | null;
+}
+
+/** Public voice states reported by `GET /api/v1/voice/status`. */
+export const VOICE_STATES = [
+  "idle",
+  "listening",
+  "transcribing",
+  "thinking",
+  "speaking",
+  "interrupted",
+  "error",
+] as const;
+export type VoiceState = (typeof VOICE_STATES)[number];
+
+export const VOICE_STATE_LABELS: Record<VoiceState, string> = {
+  idle: "Idle",
+  listening: "Listening",
+  transcribing: "Transcribing",
+  thinking: "Thinking",
+  speaking: "Speaking",
+  interrupted: "Interrupted",
+  error: "Error",
+};
+
+export type VoiceEchoMode = "headset" | "speaker";
+export type VoiceDeviceRef = number | string | null;
+
+export interface VoiceSettings {
+  input_device: VoiceDeviceRef;
+  output_device: VoiceDeviceRef;
+  echo_mode: VoiceEchoMode;
+  barge_in_enabled: boolean;
+  output_volume: number;
+  wake_word_enabled: boolean;
+  push_to_talk_enabled: boolean;
+  partial_transcripts: boolean;
+  endpoint_silence_ms: number;
+  vad_threshold: number;
+  language: string;
+  speed: number;
+}
+
+export interface VoiceSettingsUpdateResult {
+  changed: string[];
+  applied_to_worker: boolean;
+  settings: VoiceSettings;
+}
+
+export interface VoiceDevice {
+  index: number;
+  name: string;
+  hostapi?: string;
+}
+
+/** Normalised audio device listing (worker `devices.list` + core selection). */
+export interface VoiceDevices {
+  inputs: VoiceDevice[];
+  outputs: VoiceDevice[];
+  defaultInput: number | null;
+  defaultOutput: number | null;
+  selectedInput: VoiceDeviceRef;
+  selectedOutput: VoiceDeviceRef;
+}
+
+export interface DeviceSelection {
+  input?: VoiceDeviceRef;
+  output?: VoiceDeviceRef;
+}
+
+export interface VoiceDeviceSelectResult {
+  selected_input: VoiceDeviceRef;
+  selected_output: VoiceDeviceRef;
+  changed: string[];
+  applied_to_worker: boolean;
+  applies_to: string;
+  settings: VoiceSettings;
+}
+
+export interface VoiceWakeWord {
+  enabled: boolean;
+  available: boolean;
+  code: string | null;
+}
+
+export interface VoiceCapabilities {
+  connected: boolean;
+  version: string | null;
+  capabilities: Record<string, unknown> | null;
+  last_error: string | null;
+}
+
+export interface VoiceSession {
+  active: boolean;
+  id: string | null;
+  conversation_id: string | null;
+  profile_id: string | null;
+  activation: string | null;
+  ptt_active: boolean;
+  started_at: string | null;
+}
+
+export interface VoiceTranscript {
+  kind: "partial" | "final";
+  text: string;
+  utterance_id: string | null;
+  turn_id: string | null;
+  conversation_id: string | null;
+  speech_ms: number | null;
+}
+
+export interface VoiceAudioLevel {
+  source: "input" | "output";
+  level: number;
+}
+
+export interface VoiceError {
+  code: string;
+  message: string;
+  source: string;
+  retryable: boolean;
+}
+
+export interface VoiceStatus {
+  enabled: boolean;
+  state: VoiceState;
+  worker: VoiceCapabilities;
+  session: VoiceSession;
+  active_profile_id: string | null;
+  conversation_id: string | null;
+  active_turn_id: string | null;
+  partial_transcript: string;
+  last_transcript: VoiceTranscript | null;
+  audio_level: VoiceAudioLevel;
+  wake_word: VoiceWakeWord;
+  settings: VoiceSettings;
+  last_error: VoiceError | null;
+}
+
+export interface VoiceProfile {
+  id: string;
+  name: string;
+  version: number;
+  engine: string;
+  checkpoint: string;
+  language: string;
+  description: string;
+  reference_audio_path: string;
+  reference_audio_sha256: string;
+  reference_text: string;
+  speed: number;
+  generation_settings: Record<string, unknown>;
+  style_variants: Record<string, unknown>;
+  license_note: string;
+  consent_recorded: boolean;
+  active: boolean;
+  valid: boolean;
+  error: { code?: string; message?: string } | null;
+  source_path: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VoiceInterruptResult {
+  interrupted: boolean;
+  reason?: string;
+  epoch?: number;
+  turn_id?: string | null;
+}
+
+export interface VoicePingResult {
+  ok: boolean;
+  protocol?: number;
+  version?: string;
+  state?: string;
 }

@@ -2,14 +2,17 @@
 
 The Voice Worker is a **separate Python environment** (`voice/.venv`, Python
 3.12) that owns audio capture, voice activity detection, whisper.cpp speech
-recognition and F5-TTS synthesis. It imports no Core engine modules, and the
-Core environment does not install Torch or audio libraries.
+recognition, F5-TTS synthesis, queued playback and interruption. It imports no
+Core engine modules, and the Core environment does not install Torch or audio
+libraries. The Core talks to it over an authenticated loopback JSON-lines RPC.
 
-Current status: **Phase V0 (feasibility spike)**. The modules below are real,
-tested implementations used by the benchmark; the RPC worker service,
-playback, wake word, echo cancellation and barge-in are Phase 3 work and are
-not claimed yet. Measured results and the selected initial residency
-configuration are in
+Current status: **Phase 3 Voice MVP (software-verified)**. The worker service,
+streaming capture/recognition, chunked speech, playback queue, barge-in,
+push-to-talk and the Core/desktop voice surfaces are implemented and covered by
+automated tests (fake audio backends and the RPC contract). Real-hardware gates
+that still need to be run and recorded are listed under
+[Remaining hardware gates](#remaining-hardware-gates). Phase V0 benchmark
+measurements and the selected initial residency configuration are in
 [`docs/benchmarks/voice-v0-benchmark.md`](../docs/benchmarks/voice-v0-benchmark.md)
 (machine-readable: [`docs/benchmarks/voice-v0-results.json`](../docs/benchmarks/voice-v0-results.json)).
 Licenses, model provenance and the synthetic-reference consent position are in
@@ -20,14 +23,65 @@ Overall project state: [`docs/DEVELOPMENT_STATUS.md`](../docs/DEVELOPMENT_STATUS
 
 | Path | Purpose |
 |---|---|
+| `src/sora_voice/rpc.py` | Loopback TCP JSON-lines protocol: `hello`/`hello.ack`, request ids, authenticated bearer token, events and protocol errors |
+| `src/sora_voice/worker.py` | Worker entry point (`python -m sora_voice.worker`), real audio/VAD/STT/TTS adapters, RPC command dispatch |
+| `src/sora_voice/voice_service.py` | Transport-free voice state machine: sessions, epochs, VAD/STT events, F5 chunk pipeline, playback queue, barge-in/cancellation |
+| `src/sora_voice/streaming_vad.py` | Streaming utterance capture on top of Silero VAD, pre-roll, endpointing and measured input levels |
+| `src/sora_voice/audio_playback.py` | Queued playback of synthesized WAV chunks, measured output levels, output gain and stop/interrupt |
+| `src/sora_voice/wake_word.py` | Optional openWakeWord adapter; unavailable when the package/model is absent and never downloads at runtime |
 | `src/sora_voice/voice_configuration.py` | Versioned, external voice profiles: validation, SHA-256 reference binding, consent/license fields |
 | `src/sora_voice/audio_capture.py` | PortAudio microphone capture with pre-roll ring buffer and resampling |
 | `src/sora_voice/voice_activity_detection.py` | Silero VAD (CPU, 16 kHz) speech segments |
 | `src/sora_voice/speech_recognition.py` | whisper.cpp adapter (`pywhispercpp`), local ggml model, WER helpers |
 | `src/sora_voice/speech_synthesis/` | `SpeechSynthesizer` interface and F5-TTS adapter |
+| `tests/` | Fast unit/RPC tests with fake audio, STT and TTS backends; heavy/hardware tests are opt-in |
 | `benchmarks/setup_voice_models.py` | Explicit setup-time model downloads into `%LOCALAPPDATA%\SORA\models` (resumable, SHA-256 verified; never runtime) |
 | `benchmarks/bench_voice.py` | V0 latency / VRAM / RAM / co-residency benchmark |
 | `profiles/voice_spike.example.json` | Example profile shape (real profile lives under `%LOCALAPPDATA%\SORA\voices\`) |
+
+## Worker RPC contract (protocol 1)
+
+The Core spawns the worker with a per-launch bearer token (`SORA_VOICE_TOKEN`)
+and connects to the worker's loopback listener. The first frame from the client
+must be a `hello` carrying the token; the worker answers `hello.ack` with its
+version and capabilities. Only one client is served at a time (`RPC_BUSY`
+otherwise). Requests are `{id, command, params}` and replies are
+`{id, ok, result}` or `{id, ok:false, error}`. Worker-originated notifications
+are `{type:"event", event, payload}`; protocol failures are
+`{type:"error", error}`.
+
+Commands: `session.start`, `session.stop`, `speak`, `speak.finish`,
+`speech.cancel`, `profile.validate`, `profile.activate`, `devices.list`,
+`devices.select`, `config.update`, `metrics.snapshot`, `ping`, `shutdown`.
+
+Events: `state.changed`, `speech.started`, `speech.ended`, `transcript.partial`,
+`transcript.final`, `transcript.error`, `audio.level`, `profile.activated`,
+`interrupted`, `speech.error`, `device.error`.
+
+Every `speak` and cancel operation is tagged with a turn epoch. Audio,
+transcripts and errors from an obsolete epoch are discarded, so a cancelled or
+barged-in reply cannot leak into the next turn. Raw microphone audio is not
+persisted by default.
+
+## Behaviour
+
+- **Capture and recognition**: streaming pre-roll capture → Silero VAD →
+  endpointing → whisper.cpp `base.en`; partial and final transcripts are
+  emitted with utterance ids. Push-to-talk (press to start / press to stop) is
+  available; wake word uses openWakeWord only when installed and configured.
+- **Synthesis and playback**: the Core streams reply text in chunks to F5-TTS;
+  generated chunks enter a playback queue in order. Measured input/output
+  levels are published to the Core for the desktop waveform.
+- **Barge-in**: detected speech while output is playing cancels queued speech
+  for the current epoch and emits `interrupted`; it does not cancel automation
+  tasks running in the Core.
+- **Echo handling**: `headset` is the clean baseline; `speaker` uses the
+  loopback-aware path. Real acoustic echo performance is a hardware gate and
+  has not been claimed from unit tests.
+- **Configuration**: `devices.list` reports `inputs`/`outputs` with
+  `default_input`/`default_output` (legacy `input`/`output` keys are tolerated
+  by older clients). `config.update` clamps ranges and reports what applies now
+  versus at the next session.
 
 ## Setup (one time, online)
 
@@ -68,10 +122,14 @@ Environment notes:
 - `torchcodec` and FFmpeg are **not** installed. torchaudio 2.9's default
   decoder needs TorchCodec + FFmpeg shared libraries, so the F5 adapter serves
   upstream's single `torchaudio.load` call for the preprocessed reference WAV
-  from `soundfile` instead. Only WAV reference audio is supported in V0;
-  non-WAV input would need FFmpeg.
+  from `soundfile` instead. Only WAV reference audio is supported; non-WAV
+  input would need FFmpeg.
 - `f5-tts` is installed with `--no-deps` after its inference dependencies, so
   it cannot replace the CUDA torch build or pull the Gradio demo UI.
+- `openwakeword` is **not installed** in the current `voice/.venv`. The worker
+  reports wake word as unavailable (`WAKE_WORD_UNAVAILABLE`) and the desktop
+  disables that toggle instead of downloading anything. Push-to-talk remains
+  the working fallback.
 
 `prepare-voice-spike.ps1` uses Windows SAPI (`Microsoft Zira Desktop`) to
 synthesize a fixed English reference recording. It is a **synthetic** voice
@@ -82,7 +140,7 @@ carry the matching `consent_recorded` and `license_note`.
 ## Tests
 
 ```powershell
-# Fast tests (profile validation, resampling, hardware-free helpers)
+# Fast tests (RPC, voice service state machine, streaming VAD, profiles)
 voice\.venv\Scripts\python.exe -m pytest tests -q
 
 # Also run the real-model / hardware tests (VAD, whisper.cpp, F5-TTS GPU)
@@ -92,9 +150,26 @@ voice\.venv\Scripts\python.exe -m pytest tests -q
 
 Set `SORA_VOICE_HW_TESTS=1` to include the real microphone capture test.
 
-## V0 scope and non-goals
+Current fast suite: **97 passed, 4 skipped** (the skipped tests are the opt-in
+heavy/hardware gates: real-model VAD/STT/TTS and real capture; they are not
+selected by default). The Core suite adds its own fake-worker contract tests,
+so the worker does not need audio hardware to test the RPC and state machine.
 
-Implemented and measured in V0:
+## Remaining hardware gates
+
+The following are **not** claimed by the software-verified MVP and require a
+recorded run on real hardware/assets:
+
+- 30–60 minute normal/long/rapid/noisy/interrupted conversation soak;
+- Ollama + F5-TTS GPU/VRAM coexistence and swap behaviour under live voice;
+- real microphone/speaker acoustic echo measurement in both `headset` and
+  `speaker` modes (including barge-in false-trigger rate);
+- wake-word detection with `openwakeword` installed and a chosen model;
+- live end-to-end latency/underrun measurement with real audio devices.
+
+## V0 measurements (retained)
+
+Measured in V0 on this machine:
 
 - microphone enumeration and capture (1 s ambient check, not persisted);
 - Silero VAD on the reference recording with added silence;
@@ -104,10 +179,7 @@ Implemented and measured in V0:
 - Qwen via Ollama co-resident with F5-TTS, concurrent generation, and
   unload/swap behaviour.
 
-Not part of V0: the Voice Worker RPC service, playback device control,
-wake-word (openWakeWord), streaming partial transcripts, echo cancellation,
-barge-in/interruption, voice UI wiring, long-duration soak tests. Those are
-Phase 3 and require their own tests before being called complete.
+See the benchmark documents linked above for numbers and limits.
 
 ## Model licenses (setup-time assets, not bundled in the installer)
 

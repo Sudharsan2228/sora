@@ -80,3 +80,22 @@ class ModelsOut(BaseModel):
     model_available: bool
     installed_models: list[str] = Field(default_factory=list)
     error: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Phase 3: Voice
+# --------------------------------------------------------------------------- #
+
+
+class VoiceSessionStartRequest(BaseModel):
+    conversation_id: str | None = None
+    activation: Literal["manual", "push_to_talk", "wake_word"] = "manual"
+
+
+class VoicePushToTalkRequest(BaseModel):
+    conversation_id: str | None = None
+
+
+class VoiceDeviceSelectRequest(BaseModel):
+    input: int | str | None = None
+    output: int | str | None = None

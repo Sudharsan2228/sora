@@ -50,6 +50,8 @@ async def update_conversation(
     updated = await services.repository.update_mode_override(conversation_id, mode_override)
     if updated is None:
         raise NotFoundError("Conversation not found.")
+    if mode_override is None:
+        services.personality.clear_override(conversation_id)
     await services.events.publish(
         "conversation.updated",
         {"conversation": updated.model_dump(mode="json")},
