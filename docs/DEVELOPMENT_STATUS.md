@@ -28,7 +28,7 @@ a test, a build or a recorded smoke check.
 | Agent kernel (planner, DAG, orchestrator, skills, security, approvals, verification, audit, recovery) | Implemented, tested | Phase 2 suites (below) |
 | Island UI (all surfaces, approval decisions, task wording, voice controls/settings) | Implemented, tested in jsdom | `desktop` vitest suite — 13 files / 121 passing; typecheck clean; production web build succeeds |
 | Native Tauri shell (transparent island window, tray, shortcut, autostart, managed core) | Implemented; compiles; runtime-verified (Phase 1 install/uninstall; rebuilt release exe re-smoked after Phase 2) | `cargo build` + release/installer build (below) |
-| Frozen core sidecar (`sora-core.exe`) | Rebuilt for Phase 2 (18.7 MB); smoke + real-model gate passed | Phase-2 gate ran against the frozen exe (below) |
+| Frozen core sidecar (`sora-core.exe`) | Rebuilt for Phase 3 (18.9 MB); real-model gate passed | Frozen Phase 3 executable tested below; installer/release shell not rebuilt |
 | Windows release shell (`SORA.exe`) / installer | Phase 1 build verified; rebuilt after Phase 2 (installer smoke not repeated) | see “Phase 1 verification log” |
 | Real Ollama gate | **Passed** (Phase 2 gate, 2026-12-31) | `scripts\real-model-gate.py` on frozen core |
 | Voice Worker (RPC, VAD/STT, F5-TTS chunks, playback, barge-in, wake-word hook) | Implemented, software-tested with fakes; hardware gates pending | Phase 3 section; `voice/tests` — 97 passing, 4 skipped |
@@ -349,6 +349,8 @@ are **not** claimed.
 | Suite | Result |
 | --- | --- |
 | Voice fast tests (from `voice/`) | **97 passed, 4 skipped** (skips are opt-in heavy/hardware tests) |
+| Voice real-model pipeline | **3 passed** with installed Silero VAD, whisper.cpp `base.en`, F5-TTS GPU and synthetic SAPI reference |
+| Microphone hardware smoke | **6 passed**, including a real 0.25 s capture (no audio saved) |
 | Backend (from `backend/`) | **247 passed, 1 skipped** (skip is the elevated-Windows symlink test) |
 | Desktop typecheck | clean |
 | Desktop vitest | **13 files / 121 tests passed** |
@@ -366,7 +368,8 @@ are **not** claimed.
 - wake-word detection with `openwakeword` installed and a chosen model
   (currently not installed in `voice/.venv`, reported as
   `WAKE_WORD_UNAVAILABLE`);
-- live end-to-end latency/underrun measurement with real audio hardware;
+- end-to-end live Core ↔ Voice Worker ↔ desktop conversation and live
+  latency/underrun measurement with real audio hardware;
 - a user-owned F5 reference recording with recorded consent (the current
   `voice_spike` reference is synthetic SAPI Zira).
 
@@ -541,28 +544,43 @@ the Phase 3 worker/RPC/VAD/service tests) is 97 passed, 4 skipped.
     Windows refuses without elevation; the junction/other reparse checks still
     run).
   - Voice (fast tests): `cd voice; .venv\Scripts\python.exe -m pytest -q` →
-    **97 passed, 4 skipped** (skips are the opt-in real-model/hardware tests;
-    `SORA_VOICE_HEAVY_TESTS` / `SORA_VOICE_HW_TESTS` were not selected).
+    **97 passed, 4 skipped** (the opt-in real-model/hardware tests were run
+    separately below).
+  - Voice real-model pipeline: with `SORA_VOICE_HEAVY_TESTS=1`,
+    `python -m pytest tests/test_pipeline_integration.py -q` → **3 passed**:
+    Silero VAD detects local reference speech and silence; whisper.cpp
+    transcribes the reference in less than its duration; F5-TTS synthesizes
+    a finite, non-silent 24 kHz WAV on CUDA. Uses already-installed models and
+    synthetic SAPI reference; no download.
+  - Microphone hardware smoke: with `SORA_VOICE_HW_TESTS=1`,
+    `python -m pytest tests/test_audio_utils.py -q` → **6 passed**, including
+    a 0.25 s real microphone capture. Audio was not saved.
   - Desktop: `npm run typecheck` clean; `npm test` → **13 files / 121 tests
     passed**; `npm run build` succeeds (offline bundle, no CDN assets).
   - Full gate: `powershell -NoProfile -ExecutionPolicy Bypass -File
     scripts\check.ps1` → **All checks passed** on 2026-12-31 after the Phase 3
     changes (backend 247 passed / 1 skipped, voice 97 passed / 4 skipped,
     desktop typecheck, 13 files / 121 tests, production build).
-  - **Not re-run for Phase 3:** frozen sidecar rebuild, real-model gate,
-    installer/distribution rebuild, whole-app native smoke, and all real
-    audio-hardware gates. The frozen core / installer entries below are
-    retained Phase 2 evidence only.
+  - Full agent real-model gate: `backend\.venv\Scripts\python.exe
+    scripts\real-model-gate.py --dev` → **PASS** on real Ollama 0.40.26 +
+    `qwen3.5:4b`: converse, planned/executed/independently verified workspace
+    task, R3 approval and rejection, duplicate-decision refusal, audit-chain
+    verification, and persistence across Core restart. The gate now accepts
+    both Phase 2 `agent_kernel` and Phase 3 `voice_mvp` system phase values.
+  - **Not re-run for Phase 3:** installer/distribution rebuild, whole-app
+    native shell smoke, and extended real audio-hardware gates. The frozen
+    core was rebuilt and gate-tested for Phase 3.
 - Phase 2 suites (retained, included in the full suite): planner 19,
   security 5, skills 4, audit repository 4, agent integration 25, API
   integration 4 — **61 passing**.
 - Phase 2 desktop baseline was **10 files / 88 tests**; Phase 2 voice was **35
   passed, 4 skipped**; Phase 2 backend was **145 passed, 1 skipped**.
-- Frozen core (Phase 2): rebuilt with `scripts\build-core.ps1 -SkipInstall` →
-  `desktop\src-tauri\resources\backend\sora-core.exe` (18.7 MB, SHA-256
-  `BE34495D…0EDF5F`).
-- Real-model gate (Phase 2 frozen core, real Ollama + `qwen3.5:4b`): **PASS**
-  — see “Real-model gate” above. Not re-run for Phase 3.
+- Frozen core (Phase 3): rebuilt with `scripts\build-core.ps1 -SkipInstall` →
+  `desktop\src-tauri\resources\backend\sora-core.exe` (18.9 MB, SHA-256
+  `C682AF0ED1C5137C37A42EB7FAB3DCF905083371424BABC604F5CFC19040B217`).
+- Real-model gate: Phase 3 frozen Core passed with real Ollama +
+  `qwen3.5:4b` (converse, task verification, approval/rejection, audit and
+  restart persistence); the source Core passed too.
 - Distribution rebuilt after Phase 2 (`scripts\build-installer.ps1 -SkipCore
   -SkipTests`): `dist\SORA.exe` (9.1 MB), `dist\SORA_Setup.exe` (20.7 MB) and
   `dist\backend\sora-core.exe` (identical hash to the frozen core). Release
@@ -607,14 +625,16 @@ the Phase 3 worker/RPC/VAD/service tests) is 97 passed, 4 skipped.
   deterministic fake-Ollama integration tests, not with every real model.
 - Only one model role exists (`SORA_MODEL`); separate decision/chat/planner
   models are not implemented.
-- Voice MVP is software-verified but the Phase 3 hardware gates are not yet
-  run: no recorded 30–60 min soak, GPU/VRAM coexistence during live playback,
-  real acoustic echo / barge-in false-trigger measurement, live latency /
-  underrun measurement, or wake-word test (openWakeWord is not installed and
-  the worker reports `WAKE_WORD_UNAVAILABLE`; push-to-talk is the fallback).
-  F5-TTS quality was checked by ASR round-trip WER only; the current reference
-  voice is synthetic SAPI Zira, not a production voice, and a real user-owned
-  reference with consent is still needed.
+- Voice MVP has real local-model component tests and a real microphone capture
+  smoke, but the Phase 3 acceptance gates are incomplete: no recorded 30–60
+  min conversation soak, Core↔worker↔desktop live conversation, GPU/VRAM
+  coexistence during live playback, acoustic echo / barge-in false-trigger
+  measurement, live latency/underrun measurement, or wake-word test
+  (`openwakeword` is not installed; the worker reports
+  `WAKE_WORD_UNAVAILABLE`, and push-to-talk is the fallback). F5-TTS produced
+  real non-silent output, but listening/quality acceptance remains open; the
+  current reference voice is synthetic SAPI Zira, not a production voice, and
+  a real user-owned reference with consent is still needed.
 - No memory (episodic/semantic) and no in-app model download/setup UI.
 - Windows 10 and multi-monitor / mixed-DPI hardware were not available for
   physical testing; anchor validation is covered by pure-helper tests only.

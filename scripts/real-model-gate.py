@@ -216,7 +216,10 @@ def main() -> int:
             return 2
         print(f"[gate] model {model.get('configured_model')} available")
         info = request_json(base, "GET", "/system/info")
-        if info.get("phase") != "agent_kernel" or info.get("task_execution_enabled") is not True:
+        if (
+            info.get("phase") not in {"agent_kernel", "voice_mvp"}
+            or info.get("task_execution_enabled") is not True
+        ):
             failures.append(
                 f"system/info did not report the agent kernel for this core build: {info!r}"
             )
