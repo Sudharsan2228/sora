@@ -126,10 +126,11 @@ Environment notes:
   input would need FFmpeg.
 - `f5-tts` is installed with `--no-deps` after its inference dependencies, so
   it cannot replace the CUDA torch build or pull the Gradio demo UI.
-- `openwakeword` is **not installed** in the current `voice/.venv`. The worker
-  reports wake word as unavailable (`WAKE_WORD_UNAVAILABLE`) and the desktop
-  disables that toggle instead of downloading anything. Push-to-talk remains
-  the working fallback.
+- `openwakeword` is installed in `voice/.venv`, but no local wake-word model
+  has been provisioned and the worker does not yet advertise/activate wake-word
+  capture. The desktop keeps the feature unavailable rather than allowing an
+  implicit model download. Push-to-talk and explicit session start remain the
+  working paths.
 
 `prepare-voice-spike.ps1` uses Windows SAPI (`Microsoft Zira Desktop`) to
 synthesize a fixed English reference recording. It is a **synthetic** voice
@@ -164,7 +165,8 @@ recorded run on real hardware/assets:
 - Ollama + F5-TTS GPU/VRAM coexistence and swap behaviour under live voice;
 - real microphone/speaker acoustic echo measurement in both `headset` and
   `speaker` modes (including barge-in false-trigger rate);
-- wake-word detection with `openwakeword` installed and a chosen model;
+- wake-word model provisioning and detection through the live worker (the
+  Python package is installed, but model integration is not complete);
 - live end-to-end latency/underrun measurement with real audio devices.
 
 ## V0 measurements (retained)

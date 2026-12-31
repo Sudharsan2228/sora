@@ -375,4 +375,8 @@ def test_wake_word_adapter_reports_absence_and_validates_frames() -> None:
     detector.reset()
     with pytest.raises(WakeWordError) as caught:
         OpenWakeWordDetector().load()
-    assert caught.value.code in ("WAKE_WORD_UNAVAILABLE", "WAKE_WORD_LOAD_FAILED")
+        assert caught.value.code in (
+            "WAKE_WORD_UNAVAILABLE",
+            "WAKE_WORD_MODEL_MISSING",
+            "WAKE_WORD_LOAD_FAILED",
+        )

@@ -28,8 +28,8 @@ a test, a build or a recorded smoke check.
 | Agent kernel (planner, DAG, orchestrator, skills, security, approvals, verification, audit, recovery) | Implemented, tested | Phase 2 suites (below) |
 | Island UI (all surfaces, approval decisions, task wording, voice controls/settings) | Implemented, tested in jsdom | `desktop` vitest suite — 13 files / 121 passing; typecheck clean; production web build succeeds |
 | Native Tauri shell (transparent island window, tray, shortcut, autostart, managed core) | Implemented; compiles; runtime-verified (Phase 1 install/uninstall; rebuilt release exe re-smoked after Phase 2) | `cargo build` + release/installer build (below) |
-| Frozen core sidecar (`sora-core.exe`) | Rebuilt for Phase 3 (18.9 MB); real-model gate passed | Frozen Phase 3 executable tested below; installer/release shell not rebuilt |
-| Windows release shell (`SORA.exe`) / installer | Phase 1 build verified; rebuilt after Phase 2 (installer smoke not repeated) | see “Phase 1 verification log” |
+| Frozen core sidecar (`sora-core.exe`) | Rebuilt for Phase 3 (18.9 MB); real-model gate passed | Frozen Phase 3 executable tested below |
+| Windows release shell (`SORA.exe`) / installer | Rebuilt for Phase 3; not installed or interactively smoke-tested | `scripts\build-installer.ps1 -SkipCore -SkipTests` build below |
 | Real Ollama gate | **Passed** (Phase 2 gate, 2026-12-31) | `scripts\real-model-gate.py` on frozen core |
 | Voice Worker (RPC, VAD/STT, F5-TTS chunks, playback, barge-in, wake-word hook) | Implemented, software-tested with fakes; hardware gates pending | Phase 3 section; `voice/tests` — 97 passing, 4 skipped |
 | Voice in Core + desktop (profiles, settings, sessions, personality, live UI) | Implemented, tested | Phase 3 section — Core 247 passing / 1 skipped, desktop 121 passing |
@@ -365,9 +365,8 @@ are **not** claimed.
 - GPU/VRAM coexistence with Ollama during live voice playback and swap;
 - real microphone/speaker acoustic echo measurement and barge-in
   false-trigger/echo behaviour in both `headset` and `speaker` modes;
-- wake-word detection with `openwakeword` installed and a chosen model
-  (currently not installed in `voice/.venv`, reported as
-  `WAKE_WORD_UNAVAILABLE`);
+- wake-word model provisioning and live worker detection (package installed,
+  but no local model is provisioned and worker activation remains unwired);
 - end-to-end live Core ↔ Voice Worker ↔ desktop conversation and live
   latency/underrun measurement with real audio hardware;
 - a user-owned F5 reference recording with recorded consent (the current
@@ -555,6 +554,11 @@ the Phase 3 worker/RPC/VAD/service tests) is 97 passed, 4 skipped.
   - Microphone hardware smoke: with `SORA_VOICE_HW_TESTS=1`,
     `python -m pytest tests/test_audio_utils.py -q` → **6 passed**, including
     a 0.25 s real microphone capture. Audio was not saved.
+  - Live Core/Worker audio-device smoke (source Core, real worker): enumerated
+    19 inputs and 24 outputs; started a real microphone session (`listening`)
+    and stopped it cleanly (`idle`). No speech was submitted and no audio was
+    retained. The isolated temporary data dir used a hard link to the
+    already-present whisper model; no model was downloaded.
   - Desktop: `npm run typecheck` clean; `npm test` → **13 files / 121 tests
     passed**; `npm run build` succeeds (offline bundle, no CDN assets).
   - Full gate: `powershell -NoProfile -ExecutionPolicy Bypass -File
@@ -568,8 +572,11 @@ the Phase 3 worker/RPC/VAD/service tests) is 97 passed, 4 skipped.
     verification, and persistence across Core restart. The gate now accepts
     both Phase 2 `agent_kernel` and Phase 3 `voice_mvp` system phase values.
   - **Not re-run for Phase 3:** installer/distribution rebuild, whole-app
-    native shell smoke, and extended real audio-hardware gates. The frozen
-    core was rebuilt and gate-tested for Phase 3.
+    interactive shell smoke and extended real audio-hardware gates. The
+    frozen core and installer were rebuilt; the installer was not installed.
+  - Release build: `scripts\build-installer.ps1 -SkipCore -SkipTests` →
+    Tauri release `SORA.exe` and NSIS installer built successfully (20.83 MiB);
+    no install was performed.
 - Phase 2 suites (retained, included in the full suite): planner 19,
   security 5, skills 4, audit repository 4, agent integration 25, API
   integration 4 — **61 passing**.
@@ -630,8 +637,8 @@ the Phase 3 worker/RPC/VAD/service tests) is 97 passed, 4 skipped.
   min conversation soak, Core↔worker↔desktop live conversation, GPU/VRAM
   coexistence during live playback, acoustic echo / barge-in false-trigger
   measurement, live latency/underrun measurement, or wake-word test
-  (`openwakeword` is not installed; the worker reports
-  `WAKE_WORD_UNAVAILABLE`, and push-to-talk is the fallback). F5-TTS produced
+  (`openwakeword` package is installed but no local model is provisioned and
+  worker activation is not wired; push-to-talk is the fallback). F5-TTS produced
   real non-silent output, but listening/quality acceptance remains open; the
   current reference voice is synthetic SAPI Zira, not a production voice, and
   a real user-owned reference with consent is still needed.

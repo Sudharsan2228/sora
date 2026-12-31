@@ -15,7 +15,7 @@ try {
         uv venv .venv
         if ($LASTEXITCODE -ne 0) { throw "uv venv failed." }
     }
-    uv pip install -e ".[dev]" --python ".venv\Scripts\python.exe"
+    uv pip install -e ".[dev,windows]" --python ".venv\Scripts\python.exe"
     if ($LASTEXITCODE -ne 0) { throw "Backend dependency install failed." }
 } finally {
     Pop-Location

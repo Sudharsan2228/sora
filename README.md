@@ -259,11 +259,12 @@ The distribution was rebuilt after Phase 2 with the then-current sidecar and
 web bundle; the rebuilt release exe was smoke-tested (health, webview boot
 with the event socket, temp data dir with `sora.db` + `workspace\`, clean
 exit). The silent install/uninstall verification was done on the Phase 1
-installer and was not repeated on the rebuilt one. The Phase 3 Core sidecar
-has now been rebuilt and passed the real-model gate; **the Tauri release app
-and installer have not been rebuilt for Phase 3**. The separate voice worker
-environment/models are setup-time assets and are not packaged, so voice still
-requires the optional local setup described above.
+installer and was not repeated on the rebuilt one. The Phase 3 Core sidecar,
+Tauri release app and NSIS installer have now been rebuilt; the frozen Core
+passed its real-model gate. The installer has **not** been installed or
+smoke-tested interactively. The separate voice worker environment/models are
+setup-time assets and are not packaged, so voice still requires the optional
+local setup described above.
 
 Models are never bundled because they are multiple gigabytes. Install Ollama
 separately and pull the model yourself (`ollama pull qwen3.5:4b`, ~3 GB).
