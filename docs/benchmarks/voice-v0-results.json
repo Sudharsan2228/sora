@@ -1,0 +1,1505 @@
+{
+  "measured_at": "2026-12-31T07:35:09+00:00",
+  "environment": {
+    "python": "3.12.16",
+    "cpu_count": 8,
+    "ram_total_gb": 25.44,
+    "torch": "2.9.1+cu130",
+    "cuda_available": true,
+    "cuda_device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+    "gpu_name": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+    "ollama_version": "0.40.26"
+  },
+  "profile": {
+    "id": "voice_spike",
+    "engine": "f5_tts",
+    "checkpoint": "F5TTS_v1_Base",
+    "language": "en",
+    "sha256": "15ea7dbcbe30f88d5a591695065d5bb1a43cd5ead92a3cece99e5340b9511a5e",
+    "audio_seconds": 10.23,
+    "samplerate": 24000,
+    "license_note": "Synthetic TTS reference generated locally on this machine with Windows SAPI (Microsoft Zira Desktop). No third-party or celebrity voice is cloned. Replace with a user-owned or authorized recording for production."
+  },
+  "microphone": {
+    "default_index": 0,
+    "input_devices": [
+      {
+        "index": 0,
+        "name": "Microsoft Sound Mapper - Input",
+        "hostapi": "MME",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 1,
+        "name": "Microphone Array (Realtek(R) Au",
+        "hostapi": "MME",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 4,
+        "name": "Primary Sound Capture Driver",
+        "hostapi": "Windows DirectSound",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 5,
+        "name": "Microphone Array (Realtek(R) Audio)",
+        "hostapi": "Windows DirectSound",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 9,
+        "name": "Microphone Array (Realtek(R) Audio)",
+        "hostapi": "Windows WASAPI",
+        "default_samplerate": 48000.0
+      },
+      {
+        "index": 11,
+        "name": "Headset (@System32\\drivers\\bthhfenum.sys,#2;%1 Hands-Free%0\r\n;(Future 50))",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 8000.0
+      },
+      {
+        "index": 14,
+        "name": "Headset (@System32\\drivers\\bthhfenum.sys,#2;%1 Hands-Free%0\r\n;(Airdopes Alpha))",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 8000.0
+      },
+      {
+        "index": 16,
+        "name": "Headset (@System32\\drivers\\bthhfenum.sys,#2;%1 Hands-Free%0\r\n;(Buds 2r))",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 8000.0
+      },
+      {
+        "index": 18,
+        "name": "Microphone (Realtek HD Audio Mic input)",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 21,
+        "name": "PC Speaker (Realtek HD Audio 2nd output with HAP)",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 22,
+        "name": "Stereo Mix (Realtek HD Audio Stereo input)",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 48000.0
+      },
+      {
+        "index": 25,
+        "name": "PC Speaker (Realtek HD Audio output with HAP)",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 26,
+        "name": "Microphone Array (Realtek HD Audio Mic Array input)",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 29,
+        "name": "Headset (@System32\\drivers\\bthhfenum.sys,#2;%1 Hands-Free%0\r\n;(SnapUp Boom X2))",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 8000.0
+      },
+      {
+        "index": 31,
+        "name": "Input ()",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 44100.0
+      },
+      {
+        "index": 36,
+        "name": "Input (@System32\\drivers\\bthhfenum.sys,#4;%1 Hands-Free HF Audio%0\r\n;(V2030))",
+        "hostapi": "Windows WDM-KS",
+        "default_samplerate": 8000.0
+      }
+    ],
+    "ok": true,
+    "capture_seconds": 1.0,
+    "capture_samplerate": 16000,
+    "device_capture_samplerate": 16000,
+    "rms": 1e-05,
+    "peak": 0.0,
+    "preroll_seconds": 0.512,
+    "overflowed": false,
+    "note": "1 s ambient sample; raw audio was not persisted."
+  },
+  "vad": {
+    "ok": true,
+    "model": "silero-vad (JIT, CPU, 16 kHz)",
+    "load_seconds": 0.08,
+    "input_audio_seconds": 11.48,
+    "input_rate": 24000,
+    "detect_seconds_median": 0.153,
+    "real_time_factor": 0.0134,
+    "segments": [
+      {
+        "start_seconds": 0.53,
+        "end_seconds": 2.58,
+        "duration_seconds": 2.05
+      },
+      {
+        "start_seconds": 3.25,
+        "end_seconds": 5.9,
+        "duration_seconds": 2.66
+      },
+      {
+        "start_seconds": 6.61,
+        "end_seconds": 10.1,
+        "duration_seconds": 3.49
+      }
+    ],
+    "speech_seconds_detected": 8.19,
+    "silence_false_positives": 0,
+    "note": "Reference WAV padded with 0.5 s leading and 0.75 s trailing silence."
+  },
+  "stt": {
+    "ok": true,
+    "model": "C:\\Users\\sudha\\AppData\\Local\\SORA\\models\\whisper\\ggml-base.en.bin",
+    "threads": 6,
+    "load_seconds": 0.33,
+    "transcript": "Sora voice feasibility check. The quick brown fox jumps over the lazy dog. Please confirm that this reference recording is clear and natural.",
+    "reference": "SORA voice feasibility check. The quick brown fox jumps over the lazy dog. Please confirm that this reference recording is clear and natural.",
+    "wer": 0.0,
+    "word_edits": 0,
+    "reference_words": 23,
+    "audio_seconds": 10.23,
+    "elapsed_seconds_median": 0.8,
+    "real_time_factor": 0.079,
+    "note": "3 timed runs after one warmup on the clean 24 kHz SAPI reference recording.",
+    "noisy_10db": {
+      "transcript": "Sora voice feasibility check. The quick ground box jumps over the lazy dog. Please confirm that this reference recording is clear and natural.",
+      "wer": 0.087,
+      "word_edits": 2,
+      "reference_words": 23,
+      "elapsed_seconds_median": 0.8,
+      "noise": "deterministic white noise (numpy default_rng(1234)) at 10 dB SNR"
+    }
+  },
+  "trials": [
+    {
+      "name": "tts_gpu_alone",
+      "tts_device": "cuda",
+      "tts_device_requested": "cuda",
+      "qwen": null,
+      "nfe_step": 32,
+      "chunks_requested": 3,
+      "baseline": {
+        "gpu": {
+          "used_mib": 625,
+          "free_mib": 5377
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.97
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_gpu_alone_chunk0.wav",
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_gpu_alone_chunk1.wav",
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_gpu_alone_chunk2.wav"
+      ],
+      "tts_load_seconds": 3.94,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 1446,
+          "free_mib": 4556
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 13.67
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 738.0,
+        "reserved_mb": 763.4,
+        "torch_free_mb": 4627.4,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 5.11,
+        "audio_seconds": 1.96,
+        "rtf": 2.606
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 4.8,
+          "audio_seconds": 3.02,
+          "rtf": 1.591,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_gpu_alone_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am Sora your local assistant.",
+            "wer": 0.0,
+            "word_edits": 0,
+            "reference_words": 8,
+            "transcribe_seconds": 0.68
+          }
+        },
+        {
+          "index": 1,
+          "text": "Everything I say is generated on this computer, so your conversations stay private.",
+          "generation_seconds": 5.52,
+          "audio_seconds": 5.45,
+          "rtf": 1.012,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_gpu_alone_chunk1.wav",
+          "asr_roundtrip": {
+            "transcript": "Everything I say is generated on this computer. So your conversation stay private.",
+            "wer": 0.0769,
+            "word_edits": 1,
+            "reference_words": 13,
+            "transcribe_seconds": 0.71
+          }
+        },
+        {
+          "index": 2,
+          "text": "When you ask a question, I think it through, check my answer, and reply in a clear and natural voice.",
+          "generation_seconds": 5.89,
+          "audio_seconds": 6.63,
+          "rtf": 0.888,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_gpu_alone_chunk2.wav",
+          "asr_roundtrip": {
+            "transcript": "When you ask a question, I think it through, check my answer. And reply in a clear and natural voice.",
+            "wer": 0.0,
+            "word_edits": 0,
+            "reference_words": 20,
+            "transcribe_seconds": 0.75
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 4.8,
+        "projected_gaps_seconds": [
+          2.5,
+          2.94
+        ],
+        "projected_underruns": 2,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 1594,
+          "free_mib": 4408
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.64
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 747.8,
+        "reserved_mb": 891.3,
+        "torch_free_mb": 4472.2,
+        "torch_total_mb": 6441.9
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 770,
+          "free_mib": 5232
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.63
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 9.8,
+        "reserved_mb": 27.3,
+        "torch_free_mb": 5336.2,
+        "torch_total_mb": 6441.9
+      }
+    },
+    {
+      "name": "tts_cpu_alone",
+      "tts_device": "cpu",
+      "tts_device_requested": "cpu",
+      "qwen": null,
+      "nfe_step": 32,
+      "chunks_requested": 1,
+      "baseline": {
+        "gpu": {
+          "used_mib": 625,
+          "free_mib": 5377
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.91
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_cpu_alone_chunk0.wav"
+      ],
+      "tts_load_seconds": 3.07,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 698,
+          "free_mib": 5304
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.68
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 0.0,
+        "reserved_mb": 0.0,
+        "torch_free_mb": 5403.3,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 206.04,
+        "audio_seconds": 1.96,
+        "rtf": 104.981
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 189.39,
+          "audio_seconds": 3.02,
+          "rtf": 62.74,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\tts_cpu_alone_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am SOAR, your local assistant.",
+            "wer": 0.125,
+            "word_edits": 1,
+            "reference_words": 8,
+            "transcribe_seconds": 0.69
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 189.39,
+        "projected_gaps_seconds": [],
+        "projected_underruns": 0,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 800,
+          "free_mib": 5202
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 13.08
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 0.0,
+        "reserved_mb": 0.0,
+        "torch_free_mb": 5403.3,
+        "torch_total_mb": 6441.9
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 800,
+          "free_mib": 5202
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 13.19
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 0.0,
+        "reserved_mb": 0.0,
+        "torch_free_mb": 5403.3,
+        "torch_total_mb": 6441.9
+      }
+    },
+    {
+      "name": "qwen9b_n22_plus_f5gpu",
+      "tts_device": "cuda",
+      "tts_device_requested": "cuda",
+      "qwen": {
+        "model": "qwen3.5:9b",
+        "num_gpu": 22
+      },
+      "nfe_step": 32,
+      "chunks_requested": 1,
+      "baseline": {
+        "gpu": {
+          "used_mib": 719,
+          "free_mib": 5283
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 15.28
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen9b_n22_plus_f5gpu_chunk0.wav"
+      ],
+      "qwen_load": {
+        "load_seconds": 12.35,
+        "reply": "ready",
+        "tokens": 2,
+        "eval_tps": 18.1
+      },
+      "after_qwen_load": {
+        "gpu": {
+          "used_mib": 4572,
+          "free_mib": 1430
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 11.89
+        }
+      },
+      "qwen_ps": [
+        {
+          "name": "qwen3.5:9b",
+          "size_gb": 6.39,
+          "vram_gb": 3.94,
+          "vram_pct": 62
+        }
+      ],
+      "qwen_probe_before_tts": {
+        "total_seconds": 6.14,
+        "tokens": 70,
+        "eval_tps": 13.3,
+        "ttft_seconds": 0.818,
+        "prompt_tokens": 30
+      },
+      "tts_load_seconds": 3.59,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 4607,
+          "free_mib": 1395
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 9.63
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 738.0,
+        "reserved_mb": 763.4,
+        "torch_free_mb": 4627.4,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 5.53,
+        "audio_seconds": 1.96,
+        "rtf": 2.819
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 4.88,
+          "audio_seconds": 3.02,
+          "rtf": 1.615,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen9b_n22_plus_f5gpu_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am Sora your local assistant.",
+            "wer": 0.0,
+            "word_edits": 0,
+            "reference_words": 8,
+            "transcribe_seconds": 0.68
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 4.88,
+        "projected_gaps_seconds": [],
+        "projected_underruns": 0,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 4719,
+          "free_mib": 1283
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 9.16
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 747.8,
+        "reserved_mb": 853.5,
+        "torch_free_mb": 4509.9,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_probe_with_tts_resident": {
+        "total_seconds": 5.51,
+        "tokens": 70,
+        "eval_tps": 13.6,
+        "ttft_seconds": 0.169,
+        "prompt_tokens": 30
+      },
+      "concurrent": {
+        "qwen_probe": {
+          "total_seconds": 20.51,
+          "tokens": 70,
+          "eval_tps": 5.5,
+          "ttft_seconds": 7.735,
+          "prompt_tokens": 30
+        },
+        "tts": {
+          "generation_seconds": 15.7,
+          "audio_seconds": 6.05,
+          "rtf": 2.596
+        },
+        "note": "Both calls overlapped: TTS generation in a Python thread, Qwen generation in Ollama's runner."
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 4533,
+          "free_mib": 1469
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 9.38
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 9.8,
+        "reserved_mb": 27.3,
+        "torch_free_mb": 5084.5,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_unload": {
+        "unloaded": true,
+        "seconds": 2.76
+      },
+      "after_qwen_unload": {
+        "gpu": {
+          "used_mib": 735,
+          "free_mib": 5267
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 13.89
+        }
+      }
+    },
+    {
+      "name": "qwen9b_n16_plus_f5gpu",
+      "tts_device": "cuda",
+      "tts_device_requested": "cuda",
+      "qwen": {
+        "model": "qwen3.5:9b",
+        "num_gpu": 16
+      },
+      "nfe_step": 32,
+      "chunks_requested": 1,
+      "baseline": {
+        "gpu": {
+          "used_mib": 590,
+          "free_mib": 5412
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 15.99
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen9b_n16_plus_f5gpu_chunk0.wav"
+      ],
+      "qwen_load": {
+        "load_seconds": 5.99,
+        "reply": "ready",
+        "tokens": 2,
+        "eval_tps": 21.4
+      },
+      "after_qwen_load": {
+        "gpu": {
+          "used_mib": 3643,
+          "free_mib": 2359
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 11.46
+        }
+      },
+      "qwen_ps": [
+        {
+          "name": "qwen3.5:9b",
+          "size_gb": 6.39,
+          "vram_gb": 3.1,
+          "vram_pct": 48
+        }
+      ],
+      "qwen_probe_before_tts": {
+        "total_seconds": 7.77,
+        "tokens": 70,
+        "eval_tps": 10.3,
+        "ttft_seconds": 0.95,
+        "prompt_tokens": 30
+      },
+      "tts_load_seconds": 3.31,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 4464,
+          "free_mib": 1538
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 10.01
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 738.0,
+        "reserved_mb": 763.4,
+        "torch_free_mb": 4627.4,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 5.1,
+        "audio_seconds": 1.96,
+        "rtf": 2.599
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 5.04,
+          "audio_seconds": 3.02,
+          "rtf": 1.668,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen9b_n16_plus_f5gpu_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am Sora your local assistant.",
+            "wer": 0.0,
+            "word_edits": 0,
+            "reference_words": 8,
+            "transcribe_seconds": 0.68
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 5.04,
+        "projected_gaps_seconds": [],
+        "projected_underruns": 0,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 4576,
+          "free_mib": 1426
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 9.04
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 747.8,
+        "reserved_mb": 853.5,
+        "torch_free_mb": 3431.4,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_probe_with_tts_resident": {
+        "total_seconds": 7.24,
+        "tokens": 70,
+        "eval_tps": 10.1,
+        "ttft_seconds": 0.281,
+        "prompt_tokens": 30
+      },
+      "concurrent": {
+        "qwen_probe": {
+          "total_seconds": 8.7,
+          "tokens": 70,
+          "eval_tps": 8.3,
+          "ttft_seconds": 0.28,
+          "prompt_tokens": 30
+        },
+        "tts": {
+          "generation_seconds": 7.86,
+          "audio_seconds": 6.05,
+          "rtf": 1.299
+        },
+        "note": "Both calls overlapped: TTS generation in a Python thread, Qwen generation in Ollama's runner."
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 3788,
+          "free_mib": 2214
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 9.44
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 9.8,
+        "reserved_mb": 27.3,
+        "torch_free_mb": 5336.2,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_unload": {
+        "unloaded": true,
+        "seconds": 1.55
+      },
+      "after_qwen_unload": {
+        "gpu": {
+          "used_mib": 735,
+          "free_mib": 5267
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.2
+        }
+      }
+    },
+    {
+      "name": "qwen4b_default_plus_f5gpu",
+      "tts_device": "cuda",
+      "tts_device_requested": "cuda",
+      "qwen": {
+        "model": "qwen3.5:4b",
+        "num_gpu": null
+      },
+      "nfe_step": 32,
+      "chunks_requested": 1,
+      "baseline": {
+        "gpu": {
+          "used_mib": 590,
+          "free_mib": 5412
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 16.09
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen4b_default_plus_f5gpu_chunk0.wav"
+      ],
+      "qwen_load": {
+        "load_seconds": 5.77,
+        "reply": "ready",
+        "tokens": 2,
+        "eval_tps": 69.9
+      },
+      "after_qwen_load": {
+        "gpu": {
+          "used_mib": 4567,
+          "free_mib": 1435
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.91
+        }
+      },
+      "qwen_ps": [
+        {
+          "name": "qwen3.5:4b",
+          "size_gb": 3.38,
+          "vram_gb": 3.38,
+          "vram_pct": 100
+        }
+      ],
+      "qwen_probe_before_tts": {
+        "total_seconds": 1.28,
+        "tokens": 51,
+        "eval_tps": 47.2,
+        "ttft_seconds": 0.165,
+        "prompt_tokens": 30
+      },
+      "tts_load_seconds": 3.08,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 4647,
+          "free_mib": 1355
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.56
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 738.0,
+        "reserved_mb": 763.4,
+        "torch_free_mb": 4627.4,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 5.25,
+        "audio_seconds": 1.96,
+        "rtf": 2.675
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 4.87,
+          "audio_seconds": 3.02,
+          "rtf": 1.615,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen4b_default_plus_f5gpu_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am Sora your local assistant.",
+            "wer": 0.0,
+            "word_edits": 0,
+            "reference_words": 8,
+            "transcribe_seconds": 0.71
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 4.87,
+        "projected_gaps_seconds": [],
+        "projected_underruns": 0,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 4817,
+          "free_mib": 1185
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 11.66
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 747.8,
+        "reserved_mb": 853.5,
+        "torch_free_mb": 4509.9,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_probe_with_tts_resident": {
+        "total_seconds": 1.83,
+        "tokens": 70,
+        "eval_tps": 47.9,
+        "ttft_seconds": 0.052,
+        "prompt_tokens": 30
+      },
+      "concurrent": {
+        "qwen_probe": {
+          "total_seconds": 2.51,
+          "tokens": 51,
+          "eval_tps": 21.6,
+          "ttft_seconds": 0.093,
+          "prompt_tokens": 30
+        },
+        "tts": {
+          "generation_seconds": 7.2,
+          "audio_seconds": 6.05,
+          "rtf": 1.19
+        },
+        "note": "Both calls overlapped: TTS generation in a Python thread, Qwen generation in Ollama's runner."
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 4576,
+          "free_mib": 1426
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 11.76
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 9.8,
+        "reserved_mb": 27.3,
+        "torch_free_mb": 5084.0,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_unload": {
+        "unloaded": true,
+        "seconds": 1.23
+      },
+      "after_qwen_unload": {
+        "gpu": {
+          "used_mib": 600,
+          "free_mib": 5402
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.01
+        }
+      }
+    },
+    {
+      "name": "qwen4b_n20_plus_f5gpu",
+      "tts_device": "cuda",
+      "tts_device_requested": "cuda",
+      "qwen": {
+        "model": "qwen3.5:4b",
+        "num_gpu": 20
+      },
+      "nfe_step": 32,
+      "chunks_requested": 1,
+      "baseline": {
+        "gpu": {
+          "used_mib": 455,
+          "free_mib": 5547
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 15.99
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen4b_n20_plus_f5gpu_chunk0.wav"
+      ],
+      "qwen_load": {
+        "load_seconds": 3.92,
+        "reply": "ready",
+        "tokens": 2,
+        "eval_tps": 37.8
+      },
+      "after_qwen_load": {
+        "gpu": {
+          "used_mib": 2634,
+          "free_mib": 3368
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 13.1
+        }
+      },
+      "qwen_ps": [
+        {
+          "name": "qwen3.5:4b",
+          "size_gb": 4.03,
+          "vram_gb": 2.18,
+          "vram_pct": 54
+        }
+      ],
+      "qwen_probe_before_tts": {
+        "total_seconds": 2.79,
+        "tokens": 51,
+        "eval_tps": 22.5,
+        "ttft_seconds": 0.496,
+        "prompt_tokens": 30
+      },
+      "tts_load_seconds": 2.93,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 3454,
+          "free_mib": 2548
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 11.55
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 738.0,
+        "reserved_mb": 763.4,
+        "torch_free_mb": 4627.4,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 4.93,
+        "audio_seconds": 1.96,
+        "rtf": 2.511
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 4.88,
+          "audio_seconds": 3.02,
+          "rtf": 1.616,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen4b_n20_plus_f5gpu_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am Sora your local assistant.",
+            "wer": 0.0,
+            "word_edits": 0,
+            "reference_words": 8,
+            "transcribe_seconds": 0.68
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 4.88,
+        "projected_gaps_seconds": [],
+        "projected_underruns": 0,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 3566,
+          "free_mib": 2436
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 10.61
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 747.8,
+        "reserved_mb": 853.5,
+        "torch_free_mb": 4509.9,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_probe_with_tts_resident": {
+        "total_seconds": 2.48,
+        "tokens": 51,
+        "eval_tps": 22.1,
+        "ttft_seconds": 0.12,
+        "prompt_tokens": 30
+      },
+      "concurrent": {
+        "qwen_probe": {
+          "total_seconds": 5.15,
+          "tokens": 70,
+          "eval_tps": 14.1,
+          "ttft_seconds": 0.165,
+          "prompt_tokens": 30
+        },
+        "tts": {
+          "generation_seconds": 7.43,
+          "audio_seconds": 6.05,
+          "rtf": 1.229
+        },
+        "note": "Both calls overlapped: TTS generation in a Python thread, Qwen generation in Ollama's runner."
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 2778,
+          "free_mib": 3224
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 10.97
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 9.8,
+        "reserved_mb": 27.3,
+        "torch_free_mb": 5336.2,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_unload": {
+        "unloaded": true,
+        "seconds": 1.19
+      },
+      "after_qwen_unload": {
+        "gpu": {
+          "used_mib": 600,
+          "free_mib": 5402
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.08
+        }
+      }
+    },
+    {
+      "name": "qwen9b_n22_swap_f5gpu",
+      "tts_device": "cuda",
+      "tts_device_requested": "cuda",
+      "qwen": {
+        "model": "qwen3.5:9b",
+        "num_gpu": 22
+      },
+      "nfe_step": 32,
+      "chunks_requested": 1,
+      "baseline": {
+        "gpu": {
+          "used_mib": 455,
+          "free_mib": 5547
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 15.95
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen9b_n22_swap_f5gpu_chunk0.wav"
+      ],
+      "qwen_load": {
+        "load_seconds": 5.94,
+        "reply": "ready",
+        "tokens": 2,
+        "eval_tps": 24.8
+      },
+      "after_qwen_load": {
+        "gpu": {
+          "used_mib": 4308,
+          "free_mib": 1694
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.26
+        }
+      },
+      "qwen_ps": [
+        {
+          "name": "qwen3.5:9b",
+          "size_gb": 6.39,
+          "vram_gb": 3.94,
+          "vram_pct": 62
+        }
+      ],
+      "qwen_probe_before_tts": {
+        "total_seconds": 5.75,
+        "tokens": 70,
+        "eval_tps": 14.0,
+        "ttft_seconds": 0.704,
+        "prompt_tokens": 30
+      },
+      "qwen_unload_for_swap": {
+        "unloaded": true,
+        "seconds": 1.15
+      },
+      "after_qwen_swap_unload": {
+        "gpu": {
+          "used_mib": 455,
+          "free_mib": 5547
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 15.97
+        }
+      },
+      "tts_load_seconds": 2.83,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 1276,
+          "free_mib": 4726
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.57
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 738.0,
+        "reserved_mb": 763.4,
+        "torch_free_mb": 4627.4,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 4.97,
+        "audio_seconds": 1.96,
+        "rtf": 2.53
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 4.87,
+          "audio_seconds": 3.02,
+          "rtf": 1.612,
+          "output": "C:\\Hackerrankk\\sora\\voice\\benchmarks\\out\\audio\\qwen9b_n22_swap_f5gpu_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am Sora your local assistant.",
+            "wer": 0.0,
+            "word_edits": 0,
+            "reference_words": 8,
+            "transcribe_seconds": 0.68
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 4.87,
+        "projected_gaps_seconds": [],
+        "projected_underruns": 0,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 1388,
+          "free_mib": 4614
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 13.65
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 747.8,
+        "reserved_mb": 853.5,
+        "torch_free_mb": 4509.9,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_reload": {
+        "load_seconds": 5.69,
+        "reply": "ready",
+        "tokens": 2,
+        "eval_tps": 26.6
+      },
+      "after_qwen_reload": {
+        "gpu": {
+          "used_mib": 5240,
+          "free_mib": 762
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 9.97
+        }
+      },
+      "qwen_probe_after_tts": {
+        "total_seconds": 5.76,
+        "tokens": 70,
+        "eval_tps": 14.0,
+        "ttft_seconds": 0.717,
+        "prompt_tokens": 30
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 4452,
+          "free_mib": 1550
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 9.87
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 9.8,
+        "reserved_mb": 27.3,
+        "torch_free_mb": 5336.2,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_unload": {
+        "unloaded": true,
+        "seconds": 1.68
+      },
+      "after_qwen_unload": {
+        "gpu": {
+          "used_mib": 600,
+          "free_mib": 5402
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 13.72
+        }
+      }
+    },
+    {
+      "name": "qwen4b_gpu_plus_tts_cpu",
+      "tts_device": "cpu",
+      "tts_device_requested": "cpu",
+      "qwen": {
+        "model": "qwen3.5:4b",
+        "num_gpu": null
+      },
+      "nfe_step": 32,
+      "chunks_requested": 1,
+      "baseline": {
+        "gpu": {
+          "used_mib": 4455,
+          "free_mib": 1547
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.76
+        }
+      },
+      "errors": [],
+      "audio_files": [
+        "voice\\benchmarks\\out\\audio\\qwen4b_gpu_plus_tts_cpu_chunk0.wav"
+      ],
+      "qwen_load": {
+        "load_seconds": 0.39,
+        "reply": "ready",
+        "tokens": 2,
+        "eval_tps": 78.3
+      },
+      "after_qwen_load": {
+        "gpu": {
+          "used_mib": 4455,
+          "free_mib": 1547
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.86
+        }
+      },
+      "qwen_ps": [
+        {
+          "name": "qwen3.5:4b",
+          "size_gb": 3.38,
+          "vram_gb": 3.38,
+          "vram_pct": 100
+        }
+      ],
+      "qwen_probe_before_tts": {
+        "total_seconds": 1.57,
+        "tokens": 70,
+        "eval_tps": 47.4,
+        "ttft_seconds": 0.054,
+        "prompt_tokens": 30
+      },
+      "tts_load_seconds": 2.07,
+      "after_tts_load": {
+        "gpu": {
+          "used_mib": 4455,
+          "free_mib": 1547
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.53
+        }
+      },
+      "torch_after_tts_load": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 0.0,
+        "reserved_mb": 0.0,
+        "torch_free_mb": 5183.0,
+        "torch_total_mb": 6441.9
+      },
+      "warmup": {
+        "generation_seconds": 171.35,
+        "audio_seconds": 1.96,
+        "rtf": 87.303
+      },
+      "chunks": [
+        {
+          "index": 0,
+          "text": "Good evening. I am SORA, your local assistant.",
+          "generation_seconds": 184.77,
+          "audio_seconds": 3.02,
+          "rtf": 61.208,
+          "output": "voice\\benchmarks\\out\\audio\\qwen4b_gpu_plus_tts_cpu_chunk0.wav",
+          "asr_roundtrip": {
+            "transcript": "Good evening, I am SOAR, your local assistant.",
+            "wer": 0.125,
+            "word_edits": 1,
+            "reference_words": 8,
+            "transcribe_seconds": 0.69
+          }
+        }
+      ],
+      "pipeline": {
+        "first_chunk_latency_seconds": 184.77,
+        "projected_gaps_seconds": [],
+        "projected_underruns": 0,
+        "note": "Projected sequential pipeline: first chunk plays when ready; later chunks synthesize while earlier audio plays."
+      },
+      "after_tts_synthesis": {
+        "gpu": {
+          "used_mib": 4536,
+          "free_mib": 1466
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.68
+        }
+      },
+      "torch_after_tts_synthesis": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 0.0,
+        "reserved_mb": 0.0,
+        "torch_free_mb": 5218.1,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_probe_with_tts_resident": {
+        "total_seconds": 1.93,
+        "tokens": 70,
+        "eval_tps": 45.9,
+        "ttft_seconds": 0.366,
+        "prompt_tokens": 30
+      },
+      "concurrent": {
+        "qwen_probe": {
+          "total_seconds": 1.21,
+          "tokens": 51,
+          "eval_tps": 45.2,
+          "ttft_seconds": 0.063,
+          "prompt_tokens": 30
+        },
+        "tts": {
+          "generation_seconds": 244.61,
+          "audio_seconds": 6.05,
+          "rtf": 40.444
+        },
+        "note": "Both calls overlapped: TTS generation in a Python thread, Qwen generation in Ollama's runner."
+      },
+      "after_tts_unload": {
+        "gpu": {
+          "used_mib": 4532,
+          "free_mib": 1470
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 12.71
+        }
+      },
+      "torch_after_tts_unload": {
+        "cuda_available": true,
+        "device": "NVIDIA GeForce RTX 3050 6GB Laptop GPU",
+        "allocated_mb": 0.0,
+        "reserved_mb": 0.0,
+        "torch_free_mb": 5218.3,
+        "torch_total_mb": 6441.9
+      },
+      "qwen_unload": {
+        "unloaded": true,
+        "seconds": 1.25
+      },
+      "after_qwen_unload": {
+        "gpu": {
+          "used_mib": 555,
+          "free_mib": 5447
+        },
+        "ram": {
+          "total_gb": 25.44,
+          "available_gb": 14.04
+        }
+      }
+    }
+  ],
+  "notes": [
+    "F5-TTS reference voice is a synthetic Windows SAPI recording for the spike; a user-owned or authorized human voice is required for production.",
+    "First-time model downloads are setup-time only and are not part of the measured cold load after the weights are cached.",
+    "Speech quality was checked only by ASR round-trip WER; no human listening panel or voice-similarity score was run.",
+    "CPU numbers come from this laptop's 4-core/8-thread CPU while the desktop was running; other apps will change both RAM and VRAM availability.",
+    "Projected gaps assume sequential single-chunk synthesis and immediate playback start; Phase 3 will measure real playback underruns with echo cancellation and barge-in.",
+    "The qwen4b_gpu_plus_tts_cpu trial was re-run separately after the original parent benchmark timed out at 600 s while waiting for CPU TTS; the result file was produced with the same spec and max-chunks=1 and merged here. The top-level microphone/VAD/STT measurements were re-run with the same harness functions and profile."
+  ]
+}

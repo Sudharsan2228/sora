@@ -1,0 +1,299 @@
+"""Planning Engine: proposes a validated DAG from a model draft.
+
+The LLM only proposes a ``PlanDraft``. Everything that could authorize or
+shape execution (skills, schemas, outcomes, dependency graph, budgets) is
+validated deterministically before a plan is persisted.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from sora.engines.cognitive.structured import StructuredGenerator
+from sora.engines.skills.manifest import ExpectedOutcome
+from sora.engines.skills.registry import SkillRegistry
+from sora.engines.skills.schema_validation import validate_instance
+from sora.inference.base import ChatMessage
+from sora.persistence.tasks import StepCreate
+from sora.schemas import TaskBudgets
+
+OutcomeKind = Literal[
+    "path_exists", "path_missing", "file_contains", "directory_listed"
+]
+
+PLANNER_SYSTEM_PROMPT = """You are the planning engine of SORA, an offline computer-operating assistant.
+
+Turn the user's objective into a small, strict JSON plan that uses ONLY the listed skills. You are proposing a plan; SORA validates it and decides whether anything runs.
+
+AVAILABLE SKILLS (slug, description, input schema, supported outcomes):
+{skills}
+
+RULES
+- Return one JSON object matching the provided schema. No prose outside the JSON.
+- Each step uses one skill slug from the list above and arguments that satisfy its input schema exactly.
+- Paths are relative to the SORA workspace. Never use absolute paths, drive letters, UNC paths, "..", wildcards or hidden ".sora" paths.
+- Break the objective into the smallest useful steps. Use "depends_on" with the keys of prerequisite steps when order matters. The graph must be acyclic.
+- "expected_outcome" must use one of that skill's supported outcome types. For "file_contains" include the exact non-empty "text" to look for. SORA checks it against fresh filesystem observations after the step runs.
+- Do not claim actions happened; do not invent results or observations.
+- Use only information in the objective and the supplied context. Do not invent paths, names or content that the user did not provide.
+- If the objective is ambiguous, needs a missing detail, or cannot be achieved with the available skills, return "clarification_question" as a short question and leave "steps" empty.
+- At most {max_steps} steps. Each step may be attempted at most {max_attempts} times.
+"""
+
+
+class PlanStepDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]{0,31}$")
+    title: str = Field(min_length=1, max_length=120)
+    skill: str = Field(min_length=1, max_length=64)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    expected_outcome: dict[str, Any]
+    depends_on: list[str] = Field(default_factory=list, max_length=18)
+    max_attempts: int | None = Field(default=None, ge=1, le=5)
+    timeout_seconds: float | None = Field(default=None, gt=0, le=600)
+
+
+class PlanDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rationale: str = Field(default="", max_length=1000)
+    clarification_question: str | None = Field(default=None, max_length=600)
+    steps: list[PlanStepDraft] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def _clean(self) -> "PlanDraft":
+        self.rationale = " ".join(self.rationale.split())[:1000]
+        if self.clarification_question is not None:
+            cleaned = " ".join(self.clarification_question.split())
+            self.clarification_question = cleaned or None
+        for step in self.steps:
+            step.title = " ".join(step.title.split())[:120]
+            step.arguments = dict(step.arguments)
+        return self
+
+
+class PlanValidationError(Exception):
+    def __init__(self, code: str, message: str, *, details: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+@dataclass(slots=True)
+class PlanProposal:
+    rationale: str
+    steps: list[StepCreate] = field(default_factory=list)
+    clarification_question: str | None = None
+
+
+def _format_catalog(catalog: list[dict[str, Any]]) -> str:
+    return json.dumps(catalog, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _check_acyclic(steps: list[PlanStepDraft]) -> None:
+    deps = {step.key: list(step.depends_on) for step in steps}
+    dependents: dict[str, list[str]] = {key: [] for key in deps}
+    indegree: dict[str, int] = {}
+    for key, required in deps.items():
+        for dep in required:
+            if dep not in deps:
+                raise PlanValidationError(
+                    "PLAN_UNKNOWN_DEPENDENCY",
+                    f"Step '{key}' depends on unknown step '{dep}'.",
+                    details={"step": key, "dependency": dep},
+                )
+            if dep == key:
+                raise PlanValidationError(
+                    "PLAN_CYCLE",
+                    f"Step '{key}' cannot depend on itself.",
+                    details={"step": key},
+                )
+            dependents[dep].append(key)
+        indegree[key] = len(required)
+    ready = sorted(key for key, count in indegree.items() if count == 0)
+    visited = 0
+    while ready:
+        current = ready.pop(0)
+        visited += 1
+        for child in dependents[current]:
+            indegree[child] -= 1
+            if indegree[child] == 0:
+                ready.append(child)
+                ready.sort()
+    if visited != len(steps):
+        cyclic = sorted(key for key, count in indegree.items() if count > 0)
+        raise PlanValidationError(
+            "PLAN_CYCLE",
+            "The plan dependency graph contains a cycle.",
+            details={"steps": cyclic},
+        )
+
+
+def _validate_outcome(
+    key: str, draft: PlanStepDraft, supported: list[str]
+) -> ExpectedOutcome:
+    try:
+        outcome = ExpectedOutcome.model_validate(draft.expected_outcome)
+    except ValidationError as exc:
+        raise PlanValidationError(
+            "PLAN_INVALID_OUTCOME",
+            f"Step '{key}' has an invalid expected outcome.",
+            details={"step": key, "errors": exc.errors(include_url=False)[:5]},
+        ) from exc
+    if outcome.type not in supported:
+        raise PlanValidationError(
+            "PLAN_UNSUPPORTED_OUTCOME",
+            f"Step '{key}' expects '{outcome.type}', which skill '{draft.skill}' cannot verify.",
+            details={"step": key, "outcome": outcome.type, "supported": supported},
+        )
+    if outcome.type == "file_contains" and not outcome.text:
+        raise PlanValidationError(
+            "PLAN_INVALID_OUTCOME",
+            f"Step '{key}' uses file_contains without non-empty expected text.",
+            details={"step": key},
+        )
+    return outcome
+
+
+def validate_plan_draft(
+    draft: PlanDraft,
+    *,
+    registry: SkillRegistry,
+    budgets: TaskBudgets,
+) -> PlanProposal:
+    """Validate a model proposal and convert it into trusted step definitions."""
+    if draft.clarification_question:
+        if draft.steps:
+            raise PlanValidationError(
+                "PLAN_AMBIGUOUS_DRAFT",
+                "A clarification request cannot also contain executable steps.",
+            )
+        return PlanProposal(
+            rationale=draft.rationale,
+            steps=[],
+            clarification_question=draft.clarification_question,
+        )
+    if not draft.steps:
+        raise PlanValidationError(
+            "PLAN_EMPTY",
+            "The plan must contain at least one step or a clarification question.",
+        )
+    if len(draft.steps) > budgets.max_plan_steps:
+        raise PlanValidationError(
+            "PLAN_TOO_LARGE",
+            f"The plan has {len(draft.steps)} steps; the budget allows {budgets.max_plan_steps}.",
+            details={"steps": len(draft.steps), "max": budgets.max_plan_steps},
+        )
+
+    seen: set[str] = set()
+    for step in draft.steps:
+        if step.key in seen:
+            raise PlanValidationError(
+                "PLAN_DUPLICATE_KEY",
+                f"Step key '{step.key}' is used more than once.",
+                details={"step": step.key},
+            )
+        seen.add(step.key)
+    _check_acyclic(draft.steps)
+
+    trusted_steps: list[StepCreate] = []
+    for step in draft.steps:
+        registered = registry.get(step.skill)
+        if registered is None or registered.status != "enabled":
+            raise PlanValidationError(
+                "PLAN_UNKNOWN_SKILL",
+                f"Step '{step.key}' references unknown skill '{step.skill}'.",
+                details={"step": step.key, "skill": step.skill},
+            )
+        manifest = registered.manifest
+        schema_errors = validate_instance(step.arguments, manifest.input_schema)
+        if schema_errors:
+            raise PlanValidationError(
+                "PLAN_INVALID_ARGUMENTS",
+                f"Step '{step.key}' arguments do not satisfy skill '{manifest.slug}'.",
+                details={"step": step.key, "skill": manifest.slug, "errors": schema_errors[:8]},
+            )
+        outcome = _validate_outcome(step.key, step, list(manifest.supported_outcomes))
+        requested_attempts = step.max_attempts or budgets.max_attempts_per_step
+        max_attempts = max(1, min(requested_attempts, budgets.max_attempts_per_step))
+        requested_timeout = step.timeout_seconds or manifest.timeout_seconds
+        timeout_seconds = min(
+            float(requested_timeout),
+            float(manifest.timeout_seconds),
+            float(budgets.step_timeout_seconds),
+        )
+        trusted_steps.append(
+            StepCreate(
+                step_key=step.key,
+                title=step.title,
+                skill_slug=manifest.slug,
+                skill_version=manifest.version,
+                arguments=dict(step.arguments),
+                expected_outcome=outcome.model_dump(mode="json"),
+                depends_on=list(dict.fromkeys(step.depends_on)),
+                max_attempts=max_attempts,
+                timeout_seconds=timeout_seconds,
+                idempotent=manifest.idempotent,
+            )
+        )
+    return PlanProposal(rationale=draft.rationale, steps=trusted_steps)
+
+
+def build_plan_messages(
+    *,
+    objective: str,
+    registry: SkillRegistry,
+    budgets: TaskBudgets,
+    feedback: dict[str, Any] | None = None,
+) -> list[ChatMessage]:
+    system = PLANNER_SYSTEM_PROMPT.format(
+        skills=_format_catalog(registry.catalog()),
+        max_steps=budgets.max_plan_steps,
+        max_attempts=budgets.max_attempts_per_step,
+    )
+    user_parts = [f"OBJECTIVE:\n{objective}"]
+    if feedback:
+        compact = json.dumps(feedback, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if len(compact) > 8000:
+            compact = compact[:8000] + "...(truncated)"
+        user_parts.append(f"CONTEXT FROM PREVIOUS ATTEMPTS:\n{compact}")
+    user_parts.append("Return the JSON plan now.")
+    return [ChatMessage(role="system", content=system), ChatMessage(role="user", content="\n\n".join(user_parts))]
+
+
+class Planner:
+    """Bounded structured planner. It never executes or persists anything itself."""
+
+    def __init__(self, structured: StructuredGenerator, *, temperature: float = 0.1) -> None:
+        self.structured = structured
+        self.temperature = temperature
+
+    async def propose(
+        self,
+        *,
+        objective: str,
+        registry: SkillRegistry,
+        budgets: TaskBudgets,
+        feedback: dict[str, Any] | None = None,
+        before_request: Callable[[], Awaitable[None]] | None = None,
+    ) -> PlanDraft:
+        messages = build_plan_messages(
+            objective=objective,
+            registry=registry,
+            budgets=budgets,
+            feedback=feedback,
+        )
+        return await self.structured.generate(
+            messages,
+            PlanDraft,
+            schema_name="task_plan",
+            temperature=self.temperature,
+            before_request=before_request,
+        )

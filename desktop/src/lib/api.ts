@@ -1,0 +1,244 @@
+import { invoke } from "@tauri-apps/api/core";
+
+import type {
+  ApiErrorBody,
+  ApprovalDecision,
+  ApprovalDecisionResult,
+  ConversationDetail,
+  ConversationSummary,
+  Health,
+  MessageAccepted,
+  ModeOverride,
+  PresenceOut,
+  SystemInfo,
+  TurnError,
+} from "./types";
+
+export interface RuntimeConfig {
+  apiBaseUrl: string;
+  token: string;
+  /** True when the desktop shell launched and supervises the local core. */
+  managed?: boolean;
+  /** Set by the desktop shell when the managed core could not be launched. */
+  startupError?: string | null;
+}
+
+interface TauriBackendConfig {
+  apiBaseUrl: string;
+  token: string;
+  managed?: boolean;
+  startupError?: string | null;
+}
+
+function trimBaseUrl(value: string): string {
+  return value.replace(/\/+$/, "");
+}
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * In the desktop shell, Tauri supplies the backend URL and per-launch token.
+ * In a plain browser during development, Vite environment variables are used.
+ */
+export async function resolveRuntimeConfig(): Promise<RuntimeConfig> {
+  if (isTauriRuntime()) {
+    const config = await invoke<TauriBackendConfig>("get_backend_config");
+    return {
+      apiBaseUrl: trimBaseUrl(config.apiBaseUrl),
+      token: config.token,
+      managed: config.managed === true,
+      startupError: config.startupError ?? null,
+    };
+  }
+  const base = (import.meta.env.VITE_SORA_API_BASE as string | undefined) || "http://127.0.0.1:8765";
+  const token = (import.meta.env.VITE_SORA_API_TOKEN as string | undefined) || "";
+  return { apiBaseUrl: trimBaseUrl(base), token };
+}
+
+export class SoraApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly details: Record<string, unknown>;
+  readonly traceId: string | null;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      code: string;
+      retryable?: boolean;
+      details?: Record<string, unknown>;
+      traceId?: string | null;
+    },
+  ) {
+    super(message);
+    this.name = "SoraApiError";
+    this.status = options.status;
+    this.code = options.code;
+    this.retryable = options.retryable ?? false;
+    this.details = options.details ?? {};
+    this.traceId = options.traceId ?? null;
+  }
+
+  static async fromResponse(response: Response): Promise<SoraApiError> {
+    let body: { error?: Partial<ApiErrorBody> } | null = null;
+    try {
+      body = (await response.json()) as { error?: Partial<ApiErrorBody> };
+    } catch {
+      body = null;
+    }
+    const error = body?.error;
+    return new SoraApiError(error?.message || `SORA Core returned HTTP ${response.status}.`, {
+      status: response.status,
+      code: error?.code || "HTTP_ERROR",
+      retryable: error?.retryable ?? false,
+      details: error?.details,
+      traceId: error?.trace_id ?? null,
+    });
+  }
+}
+
+export function toTurnError(error: unknown): TurnError {
+  if (error instanceof SoraApiError) {
+    return { code: error.code, message: error.message, retryable: error.retryable };
+  }
+  if (error instanceof Error) {
+    return {
+      code: "CORE_UNREACHABLE",
+      message: `SORA Core could not be reached: ${error.message}`,
+      retryable: true,
+    };
+  }
+  return {
+    code: "UNKNOWN_ERROR",
+    message: "An unexpected error occurred while contacting SORA Core.",
+    retryable: true,
+  };
+}
+
+export class SoraApi {
+  private readonly base: string;
+  private readonly token: string;
+
+  constructor(config: RuntimeConfig) {
+    this.base = trimBaseUrl(config.apiBaseUrl);
+    this.token = config.token;
+  }
+
+  private async request<T>(
+    path: string,
+    init: RequestInit = {},
+    authenticate = true,
+  ): Promise<T> {
+    const headers = new Headers(init.headers);
+    headers.set("Accept", "application/json");
+    if (authenticate && this.token) {
+      headers.set("Authorization", `Bearer ${this.token}`);
+    }
+    if (init.body !== undefined && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.base}/api/v1${path}`, { ...init, headers });
+    } catch (error) {
+      if (error instanceof Error) {
+        throw new SoraApiError(`SORA Core is unreachable at ${this.base}. ${error.message}`, {
+          status: 0,
+          code: "CORE_UNREACHABLE",
+          retryable: true,
+        });
+      }
+      throw error;
+    }
+
+    if (!response.ok) {
+      throw await SoraApiError.fromResponse(response);
+    }
+    return (await response.json()) as T;
+  }
+
+  health(): Promise<Health> {
+    // Health is public on the local core, so it never carries the bearer token.
+    return this.request<Health>("/health", {}, false);
+  }
+
+  systemInfo(): Promise<SystemInfo> {
+    return this.request<SystemInfo>("/system/info");
+  }
+
+  listConversations(): Promise<ConversationSummary[]> {
+    return this.request<ConversationSummary[]>("/conversations");
+  }
+
+  createConversation(title?: string): Promise<ConversationSummary> {
+    return this.request<ConversationSummary>("/conversations", {
+      method: "POST",
+      body: JSON.stringify(title ? { title } : {}),
+    });
+  }
+
+  getConversation(conversationId: string): Promise<ConversationDetail> {
+    return this.request<ConversationDetail>(`/conversations/${encodeURIComponent(conversationId)}`);
+  }
+
+  updateModeOverride(
+    conversationId: string,
+    modeOverride: ModeOverride,
+  ): Promise<ConversationSummary> {
+    return this.request<ConversationSummary>(
+      `/conversations/${encodeURIComponent(conversationId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ mode_override: modeOverride }),
+      },
+    );
+  }
+
+  getPresence(): Promise<PresenceOut> {
+    return this.request<PresenceOut>("/presence");
+  }
+
+  activatePresence(): Promise<PresenceOut> {
+    return this.request<PresenceOut>("/presence/activate", { method: "POST" });
+  }
+
+  dismissPresence(): Promise<PresenceOut> {
+    return this.request<PresenceOut>("/presence/dismiss", { method: "POST" });
+  }
+
+  sendMessage(
+    conversationId: string,
+    content: string,
+    clientMessageId: string,
+  ): Promise<MessageAccepted> {
+    return this.request<MessageAccepted>(
+      `/conversations/${encodeURIComponent(conversationId)}/messages`,
+      {
+        method: "POST",
+        body: JSON.stringify({ content, client_message_id: clientMessageId }),
+      },
+    );
+  }
+
+  /**
+   * Record an approval decision for one exact pending action. The core owns
+   * the decision state; the UI never assumes an approval without this call.
+   */
+  decideApproval(
+    approvalId: string,
+    decision: ApprovalDecision,
+  ): Promise<ApprovalDecisionResult> {
+    return this.request<ApprovalDecisionResult>(
+      `/approvals/${encodeURIComponent(approvalId)}/decision`,
+      {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      },
+    );
+  }
+}

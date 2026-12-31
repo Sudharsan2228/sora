@@ -1,0 +1,20 @@
+{
+  "id": "voice_spike",
+  "name": "SORA Spike Reference (Windows SAPI Zira)",
+  "version": 1,
+  "engine": "f5_tts",
+  "checkpoint": "F5TTS_v1_Base",
+  "language": "en",
+  "description": "Synthetic setup-time reference generated locally with Windows SAPI Microsoft Zira Desktop for the V0 feasibility spike.",
+  "reference_audio_path": "voices/voice_spike/reference.wav",
+  "reference_audio_sha256": "15ea7dbcbe30f88d5a591695065d5bb1a43cd5ead92a3cece99e5340b9511a5e",
+  "reference_text": "SORA voice feasibility check. The quick brown fox jumps over the lazy dog. Please confirm that this reference recording is clear and natural.",
+  "speed": 1.0,
+  "generation_settings": {
+    "nfe_step": 32,
+    "cfg_strength": 2.0
+  },
+  "style_variants": {},
+  "license_note": "Synthetic TTS reference generated locally on this machine with Windows SAPI (Microsoft Zira Desktop). No third-party or celebrity voice is cloned. Replace with a user-owned or authorized recording for production.",
+  "consent_recorded": true
+}

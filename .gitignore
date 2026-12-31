@@ -1,0 +1,36 @@
+# Secrets and local configuration
+.env
+.env.local
+*.local
+
+# Python
+backend/.venv/
+voice/.venv/
+voice/benchmarks/out/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+backend/data/
+backend/data-smoke/
+backend/*.db
+backend/*.db-wal
+backend/*.db-shm
+
+# Node / desktop
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+
+# Packaged runtime / installers (rebuild with scripts\build-core.ps1 and scripts\build-installer.ps1)
+build/
+dist/
+desktop/src-tauri/resources/backend/*.exe
+*.log
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

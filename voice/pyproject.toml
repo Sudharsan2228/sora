@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sora-voice"
+version = "0.1.0"
+description = "SORA Voice Worker: local capture, VAD, whisper.cpp STT and F5-TTS synthesis."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "numpy>=1.26",
+    "sounddevice>=0.5",
+    "soundfile>=0.12",
+    "silero-vad>=6.0",
+    "pywhispercpp>=1.5",
+    "torch>=2.6",
+    "torchaudio>=2.6",
+    "f5-tts>=1.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sora_voice"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
