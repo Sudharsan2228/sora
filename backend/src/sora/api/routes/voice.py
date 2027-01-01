@@ -177,6 +177,32 @@ async def voice_push_to_talk(
     return await get_services(request).voice.push_to_talk(conversation_id=options.conversation_id)
 
 
+class OwnedVoiceSession(BaseModel):
+    session_id: str
+
+
+@router.post("/microphone/test")
+async def test_microphone(request: Request) -> dict[str, Any]:
+    return await get_services(request).voice.test_microphone()
+
+
+@router.post("/settings/reset")
+async def reset_voice_settings(request: Request) -> dict[str, Any]:
+    from sora.voice.service import DEFAULT_VOICE_SETTINGS
+
+    return await get_services(request).voice.update_settings(DEFAULT_VOICE_SETTINGS)
+
+
+@router.post("/capture/finish", response_model=VoiceStatusOut)
+async def finish_capture(request: Request, body: OwnedVoiceSession) -> VoiceStatusOut:
+    return await get_services(request).voice.finish_capture(body.session_id)
+
+
+@router.post("/processing/cancel")
+async def cancel_processing(request: Request, body: OwnedVoiceSession) -> dict[str, bool]:
+    return {"requested": await get_services(request).voice.cancel_processing(body.session_id)}
+
+
 @router.post("/interrupt")
 async def interrupt_voice_speech(request: Request) -> dict[str, Any]:
     """Barge-in / explicit stop: stops playback only, never running tasks."""

@@ -27,7 +27,8 @@ async def test_migrations_are_applied_once_and_survive_reopen(tmp_path: Path) ->
         "0004_memory",
         "0005_workflows",
         "0006_memory_provenance",
-        "0007_execution_budget",
+            "0007_execution_budget",
+            "0008_editor_context",
     ]
     await db.execute("INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('c1', 't', 'now', 'now')")
     await db.close()

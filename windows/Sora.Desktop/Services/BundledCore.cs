@@ -62,6 +62,35 @@ internal sealed class BundledCore : IDisposable
         start.Environment["SORA_API_TOKEN"] = token;
         start.Environment["SORA_DATA_DIR"] = DataDirectory;
         start.Environment["SORA_MANAGED_CORE"] = "1";
+
+        // The installer deliberately keeps the Voice Worker separate. For a
+        // source checkout or installed package, prefer the provisioned voice
+        // environment and source tree. The frozen Core does not know paths
+        // outside this executable unless they are supplied explicitly.
+        string localSoraVoice = Path.Combine(DataDirectory, "voice");
+        string[] candidateVoicePythons =
+        {
+            Environment.GetEnvironmentVariable("SORA_VOICE_PYTHON") ?? "",
+            @"C:\Hackerrankk\sora\voice\.venv\Scripts\python.exe",
+            Path.Combine(localSoraVoice, ".venv", "Scripts", "python.exe"),
+            Path.Combine(AppContext.BaseDirectory, "voice", ".venv", "Scripts", "python.exe"),
+        };
+        string[] candidateVoiceSources =
+        {
+            Environment.GetEnvironmentVariable("SORA_VOICE_SOURCE_DIR") ?? "",
+            @"C:\Hackerrankk\sora\voice\src",
+            Path.Combine(localSoraVoice, "src"),
+            Path.Combine(AppContext.BaseDirectory, "voice", "src"),
+        };
+
+        string? voicePython = candidateVoicePythons.FirstOrDefault(File.Exists);
+        string? voiceSource = candidateVoiceSources.FirstOrDefault(Directory.Exists);
+
+        if (File.Exists(voicePython))
+            start.Environment["SORA_VOICE_PYTHON"] = voicePython;
+        if (Directory.Exists(voiceSource))
+            start.Environment["SORA_VOICE_SOURCE_DIR"] = voiceSource;
+
         Directory.CreateDirectory(Path.GetDirectoryName(LogPath)!);
         var log = new StreamWriter(LogPath, append: false) { AutoFlush = true };
         BundledCore? host = null;

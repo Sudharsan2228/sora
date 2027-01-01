@@ -16,6 +16,7 @@ from sora.engines.execution.windows import (
     WindowsScreenCapture,
     WindowsTerminalRunner,
     WindowsUiAutomationObserver,
+    WindowsWindowController,
 )
 from sora.engines.execution.errors import PreconditionSkillError, SkillExecutionError
 from sora.engines.perception.windows import WindowsForegroundObserver, WindowsProcessObserver
@@ -38,6 +39,7 @@ class WindowsSkillAdapters:
     process_manager: WindowsProcessManager = field(default_factory=WindowsProcessManager)
     process_starter: WindowsProcessStarter = field(default_factory=WindowsProcessStarter)
     ui_automation: WindowsUiAutomationObserver = field(default_factory=WindowsUiAutomationObserver)
+    window_controller: WindowsWindowController = field(default_factory=WindowsWindowController)
 
 
 def _path(ctx: SkillContext, raw: str) -> Path:
@@ -112,6 +114,14 @@ def windows_skills(
             "duration_ms": result.duration_ms,
             "timed_out": result.timed_out,
         }
+
+    async def show_window(args: dict[str, Any], _ctx: SkillContext) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                windows.window_controller.apply, args["process_name"], args["operation"],
+            )
+        except WindowsActionError as error:
+            raise PreconditionSkillError(error.code, str(error)) from error
 
     async def read_clipboard(args: dict[str, Any], _ctx: SkillContext) -> dict[str, Any]:
         try:
@@ -231,12 +241,12 @@ def windows_skills(
                 slug="windows.launch_app",
                 version="1.0.0",
                 name="Launch an allowlisted application",
-                description="Open Notepad, Calculator, Explorer, or VS Code, optionally on a workspace folder.",
+                description="Open an allowlisted Windows application. VS Code and Explorer can also open a workspace folder.",
                 capabilities=["app.launch"],
                 input_schema={
                     "type": "object",
                     "properties": {
-                        "app_id": {"type": "string", "enum": ["notepad", "calculator", "explorer", "vscode"]},
+                        "app_id": {"type": "string", "enum": ["notepad", "calculator", "explorer", "vscode", "taskmanager", "settings", "browser", "chrome", "edge", "powershell", "terminal", "claude", "steam"]},
                         "workspace_path": string,
                     },
                     "required": ["app_id"],
@@ -248,6 +258,33 @@ def windows_skills(
                 handler="windows.launch_app",
             ),
             launch_app,
+        ),
+        (
+            SkillManifest(
+                slug="windows.show_window",
+                version="1.0.0",
+                name="Change a visible application window",
+                description="Minimize, maximize, or switch to a named allowlisted app window. Does not close windows.",
+                capabilities=["window.control"],
+                input_schema={
+                    "type": "object",
+                    "properties": {
+                        "process_name": {"type": "string", "enum": [
+                            "Code.exe", "Taskmgr.exe", "chrome.exe", "msedge.exe", "explorer.exe",
+                            "SystemSettings.exe", "Claude.exe", "steam.exe", "CalculatorApp.exe",
+                            "notepad.exe", "WindowsTerminal.exe", "powershell.exe",
+                        ]},
+                        "operation": {"type": "string", "enum": ["minimize", "maximize", "switch to"]},
+                    },
+                    "required": ["process_name", "operation"],
+                    "additionalProperties": False,
+                },
+                output_schema=object_schema,
+                supported_outcomes=["process_running"],
+                idempotent=True,
+                handler="windows.show_window",
+            ),
+            show_window,
         ),
         (
             SkillManifest(

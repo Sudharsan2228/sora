@@ -22,8 +22,8 @@ public class UnitTest1
     [TestMethod]
     public void IslandStatesHaveCompactAndConversationDimensions()
     {
-        Assert.AreEqual(new System.Windows.Size(120, 26), IslandMetrics.For(IslandState.Idle, ""));
-        Assert.AreEqual(new System.Windows.Size(200, 36), IslandMetrics.For(IslandState.Hover, ""));
+        Assert.AreEqual(new System.Windows.Size(120, 14), IslandMetrics.For(IslandState.Idle, ""));
+        Assert.AreEqual(new System.Windows.Size(120, 14), IslandMetrics.For(IslandState.Hover, ""));
         Assert.AreEqual(new System.Windows.Size(320, 70), IslandMetrics.For(IslandState.Listening, ""));
         Assert.AreEqual(new System.Windows.Size(320, 70), IslandMetrics.For(IslandState.Transcribing, ""));
         Assert.AreEqual(new System.Windows.Size(360, 200), IslandMetrics.For(IslandState.Conversation, ""));

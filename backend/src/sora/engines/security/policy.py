@@ -101,7 +101,9 @@ class SecurityEngine:
                     reason=f"Capability '{capability}' is not registered in the policy.",
                     code="CAPABILITY_UNKNOWN",
                 )
-            if capability not in ENABLED_CAPABILITIES:
+            if capability not in ENABLED_CAPABILITIES and not (
+                capability == "window.control" and skill.slug == "windows.show_window"
+            ):
                 return PolicyDecision(
                     outcome="deny",
                     capability=capability,
@@ -197,6 +199,15 @@ class SecurityEngine:
                         reason=f"Expected-outcome path rejected: {error.message}",
                         code=error.code,
                     )
+
+        if (
+            skill.slug == "windows.launch_app"
+            and capabilities == ["app.launch"]
+            and set(arguments) == {"app_id"}
+        ):
+            return PolicyDecision("allow", primary, "R1", "Open a fixed allowlisted application without arguments.")
+        if skill.slug == "windows.show_window" and capabilities == ["window.control"]:
+            return PolicyDecision("allow", primary, "R1", "Change the visibility of an allowlisted window.")
 
         if risk in ("R2", "R3"):
             return PolicyDecision(

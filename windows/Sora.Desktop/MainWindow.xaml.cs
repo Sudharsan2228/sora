@@ -39,6 +39,9 @@ public partial class MainWindow : Window
     private string _shortcut = "Shortcut unavailable; use the tray";
     private string? _transientMessage;
     private Geometry? _hitGeometry;
+    private bool _voiceInteraction;
+    private bool _voiceActivating;
+    private string? _reviewApprovalId;
     private IslandState _ambientState = IslandState.Idle;
     private DateTime _lastVoiceKeepAlive = DateTime.MinValue;
 
@@ -109,10 +112,10 @@ public partial class MainWindow : Window
         _source?.AddHook(WindowProc);
         _ = WTSRegisterSessionNotification(handle, 0);
         _monitor = Native.MonitorFromWindow(handle, 1);
-        // Preserve Tauri ownership during migration; standalone WPF can explicitly claim the main chord.
-        bool primary = Environment.GetEnvironmentVariable("SORA_WPF_PRIMARY_SHORTCUT") == "1";
-        if (RegisterHotKey(handle, HotkeyId, ModControl | (primary ? ModShift : ModAlt) | 0x4000, VkSpace))
-            _shortcut = primary ? "Ctrl+Shift+Space" : "Ctrl+Alt+Space";
+        if (RegisterHotKey(handle, HotkeyId, ModControl | ModAlt | 0x4000, VkSpace))
+            _shortcut = "Ctrl+Alt+Space";
+        else if (RegisterHotKey(handle, HotkeyId, ModControl | ModShift | 0x4000, VkSpace))
+            _shortcut = "Ctrl+Shift+Space";
     }
 
     private void Window_Closed(object? sender, EventArgs e)
@@ -238,6 +241,12 @@ public partial class MainWindow : Window
         if (ViewModel.Conversation is not { } conversation) return;
         if (e.PropertyName is nameof(ConversationViewModel.Ready))
             SyncFromConversation();
+        if (e.PropertyName == nameof(ConversationViewModel.Approval) &&
+            (_reviewApprovalId is not null || conversation.IsVoiceActive))
+        {
+            _reviewApprovalId = conversation.Approval?.Id;
+            ApplyResolvedState();
+        }
         if (e.PropertyName is nameof(ConversationViewModel.Notice))
         {
             if (!string.IsNullOrWhiteSpace(conversation.Notice) && !ViewModel.IsExpanded &&
@@ -309,6 +318,12 @@ public partial class MainWindow : Window
             _resizePending = false;
             return;
         }
+
+        if (next != IslandState.Conversation && _voiceActivating)
+            next = IslandState.Activating;
+        else if (next is not (IslandState.Conversation or IslandState.Speaking or IslandState.CeilingRest or IslandState.CeilingHover) &&
+                 _reviewApprovalId is not null && ViewModel.Conversation?.Approval?.Id == _reviewApprovalId)
+            next = IslandState.Approval;
 
         if (ViewModel.State != next)
         {
@@ -405,18 +420,66 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void Island_MouseLeftButtonUp(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (ViewModel.IsExpanded || _hitGeometry?.FillContains(e.GetPosition(IslandRoot)) != true) return;
+        e.Handled = true;
+        IslandSurface.BeginAnimation(OpacityProperty, new DoubleAnimation(0.8, 1,
+            TimeSpan.FromMilliseconds(120)), HandoffBehavior.SnapshotAndReplace);
+        await ActivateVoiceOnlyAsync();
+    }
+
+    private async Task ActivateVoiceOnlyAsync()
+    {
+        if (_presence.IsGaming || _voiceInteraction || ViewModel.Conversation is not { } conversation) return;
+        _voiceInteraction = true;
+        try
+        {
+            _presence.Wake(openConversation: false);
+            if (conversation.IsVoiceSpeaking)
+                await conversation.UseActiveVoiceAsync();
+            else if (conversation.Approval is { } approval && approval.ExpiresAt > DateTimeOffset.UtcNow)
+            {
+                _reviewApprovalId = approval.Id;
+                ApplyResolvedState();
+            }
+            else if (conversation.IsVoiceActive)
+            {
+                await conversation.UseActiveVoiceAsync();
+                if (!conversation.IsVoiceActive) _presence.ApplyRest(requirePointerExit: true);
+            }
+            else
+            {
+                _voiceActivating = true;
+                ApplyResolvedState();
+                await conversation.StartVoiceOnlyAsync();
+                if (!conversation.IsVoiceActive && !string.IsNullOrWhiteSpace(conversation.Notice))
+                    FlashTransientError(conversation.Notice);
+            }
+        }
+        finally
+        {
+            _voiceActivating = false;
+            _voiceInteraction = false;
+            ApplyResolvedState();
+        }
+
+    }
+
     private void ApplyVisualState(IslandState state)
     {
         RefreshStateTemplate();
         bool ceiling = state is IslandState.CeilingRest or IslandState.CeilingHover;
         IslandContent.Visibility = ceiling ? Visibility.Collapsed : Visibility.Visible;
         IslandSurface.Kind = state == IslandState.Conversation ? IslandSilhouette.Sculpted : IslandSilhouette.Compact;
+        IslandRoot.Cursor = state == IslandState.Conversation ? null : System.Windows.Input.Cursors.Hand;
         if (_source is not null)
         {
-            const int clickThroughNoActivate = 0x20 | 0x08000000;
+            const int noActivate = 0x08000000;
             int style = Native.GetWindowStyle(_source.Handle, -20);
-            Native.SetWindowStyle(_source.Handle, -20,
-                ceiling ? style | clickThroughNoActivate : style & ~clickThroughNoActivate);
+            int desiredStyle = state == IslandState.Conversation ? style & ~noActivate : style | noActivate;
+            if (style != desiredStyle)
+                Native.SetWindowStyle(_source.Handle, -20, desiredStyle);
         }
         var target = TargetSize(state);
         _requestedSize = target;
@@ -512,10 +575,14 @@ public partial class MainWindow : Window
                 return new IntPtr(-1); // HTTRANSPARENT: transparent silhouette regions are click-through.
             }
         }
+        if (message == 0x0021 && ViewModel.State != IslandState.Conversation)
+        {
+            handled = true;
+            return new IntPtr(3); // MA_NOACTIVATE: deliver the click without taking foreground focus.
+        }
         if (message == WmHotkey && wParam.ToInt32() == HotkeyId)
         {
-            if (ViewModel.IsExpanded) _presence.ApplyRest(requirePointerExit: true);
-            else Dispatcher.InvokeAsync(() => Wake(openConversation: true));
+            Dispatcher.InvokeAsync(ActivateVoiceOnlyAsync);
             handled = true;
         }
         if (message is 0x007E or 0x02E0 or 0x001A)

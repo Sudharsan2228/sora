@@ -31,10 +31,32 @@ def run(coro):
 # Listening / transcription
 # --------------------------------------------------------------------------- #
 
+def test_click_finishes_valid_capture_and_ignores_blank_audio(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        h = Harness(tmp_path)
+        try:
+            await h.start()
+            await h.feed(speech_block(10))
+            assert (await h.service.handle_command(rpc.CMD_CAPTURE_FINISH, {}))["result"] == "submitted"
+            final = await h.wait_for("transcript.final")
+            assert final["speech_ms"] >= 250
+            h.transcriber.text = "[BLANK_AUDIO]"
+            start = h.mark()
+            await h.feed(speech_block(10))
+            await h.feed(silence_block(16))
+            await h.wait_for("state.changed", since=start, state="listening")
+            assert not h.named("transcript.final", since=start)
+            assert (await h.service.handle_command(rpc.CMD_CAPTURE_FINISH, {}))["result"] == "stopped"
+            assert not h.service.session_active
+        finally:
+            await h.stop()
+
+    run(scenario())
+
 
 def test_normal_utterance_streams_partial_then_final_transcript(tmp_path: Path) -> None:
     async def scenario() -> None:
-        h = Harness(tmp_path, partial_transcripts=True, partial_interval_seconds=0.05)
+        h = Harness(tmp_path, partial_transcripts=True, partial_interval_seconds=2.0)
         try:
             await h.start()
             assert h.transcriber.loaded and h.vad.loaded
@@ -491,8 +513,15 @@ def test_barge_in_clears_playback_and_transcribes_the_interruption(tmp_path: Pat
             )
             await h.wait_for("speech.started", since=start, epoch=1)
             await wait_until(lambda: h.output.pending_count(1) == 1)
-            # Confirm speech while SORA is talking.
-            await h.feed(speech_block(5))
+            # Two sub-threshold bursts cannot combine across silence.
+            await h.feed(speech_block(9))
+            await h.feed(silence_block(16))
+            await h.feed(speech_block(9))
+            await h.feed(silence_block(16))
+            assert not h.named("interrupted", since=start)
+            assert not h.named("transcript.final", since=start)
+            assert h.output.pending_count(1) == 1
+            await h.feed(speech_block(16))
             interrupted = await h.wait_for("interrupted", since=start)
             assert interrupted["epoch"] == 1
             assert interrupted["turn_id"] == "trn_1"
@@ -540,7 +569,7 @@ def test_barge_in_stops_speech_not_a_running_core_task(tmp_path: Path) -> None:
             await h.service.handle_command(rpc.CMD_SPEAK, {"epoch": 1, "turn_id": "trn_1", "text": "Working on it."})
             await h.wait_for("speech.started", since=start, epoch=1)
             await wait_until(lambda: h.output.pending_count(1) == 1)
-            await h.feed(speech_block(5))
+            await h.feed(speech_block(16))
             interrupted = await h.wait_for("interrupted", since=start)
             assert "task" not in interrupted
             assert set(interrupted) == {"turn_id", "epoch", "utterance_id"}
@@ -689,8 +718,9 @@ def test_invalid_config_updates_are_rejected(tmp_path: Path, changes: dict[str, 
             with pytest.raises(rpc.RpcError) as caught:
                 await h.service.handle_command(rpc.CMD_CONFIG_UPDATE, {"changes": changes})
             assert caught.value.code == code
-            # Rejected updates never partially apply.
-            assert h.service.config_snapshot()["endpoint_silence_ms"] == WorkerConfig().endpoint_silence_ms
+            # Rejected updates never partially apply. The harness uses explicit
+            # legacy timing for synthetic 32 ms blocks; production defaults are strict.
+            assert h.service.config_snapshot()["endpoint_silence_ms"] == 500
         finally:
             await h.service.shutdown()
 

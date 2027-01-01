@@ -32,6 +32,14 @@ class WindowsActionError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class ProtocolPath:
+    value: str
+
+    def as_posix(self) -> str:
+        return self.value
+
+
+@dataclass(frozen=True, slots=True)
 class LaunchedApplication:
     app_id: str
     process_id: int
@@ -49,6 +57,16 @@ class WindowsApplicationLauncher:
         "notepad": "notepad.exe",
         "calculator": "calc.exe",
         "explorer": "explorer.exe",
+        "task_manager": "Taskmgr.exe",
+        "taskmanager": "Taskmgr.exe",
+        "settings": "ms-settings:",
+        "browser": "https://www.google.com",
+        "chrome": "chrome.exe",
+        "edge": "msedge.exe",
+        "powershell": "powershell.exe",
+        "terminal": "wt.exe",
+        "claude": "claude.exe",
+        "steam": "steam.exe",
     }
 
     def __init__(
@@ -64,9 +82,63 @@ class WindowsApplicationLauncher:
         self.program_files = program_files or Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
         self._popen = popen or subprocess.Popen
 
-    def _resolve_executable(self, app_id: str) -> Path:
+    def _resolve_executable(self, app_id: str) -> Path | ProtocolPath:
+        app_id = app_id.lower().replace("-", "_").replace(" ", "_")
+        aliases = {
+            "task_manager": "taskmanager",
+            "taskmgr": "taskmanager",
+            "google_chrome": "chrome",
+            "microsoft_edge": "edge",
+            "visual_studio_code": "vscode",
+            "file_explorer": "explorer",
+            "windows_terminal": "terminal",
+        }
+        app_id = aliases.get(app_id, app_id)
+
+        if app_id in ("taskmanager", "task_manager"):
+            candidates = [
+                self.system_root / "System32" / "Taskmgr.exe",
+                self.system_root / "SysWOW64" / "Taskmgr.exe",
+            ]
+            return next((path for path in candidates if path.is_file()), candidates[0])
+
+        if app_id in ("settings", "browser"):
+            protocol_value = self._APP_EXECUTABLES[app_id]
+            return ProtocolPath(protocol_value)
+
         if app_id in self._APP_EXECUTABLES:
-            return self.system_root / "System32" / self._APP_EXECUTABLES[app_id]
+            value = self._APP_EXECUTABLES[app_id]
+            if app_id in ("chrome", "edge"):
+                candidates = [
+                    Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / ("Google/Chrome/Application/chrome.exe" if app_id == "chrome" else "Microsoft/Edge/Application/msedge.exe"),
+                    Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / ("Google/Chrome/Application/chrome.exe" if app_id == "chrome" else "Microsoft/Edge/Application/msedge.exe"),
+                    self.local_app_data / "Google/Chrome/Application/chrome.exe" if app_id == "chrome" else self.local_app_data / "Microsoft/Edge/Application/msedge.exe",
+                ]
+                return next((path for path in candidates if path.is_file()), candidates[0])
+            if app_id in ("powershell", "terminal"):
+                candidates = [
+                    self.system_root / "System32" / ("WindowsPowerShell/v1.0/powershell.exe" if app_id == "powershell" else "conhost.exe"),
+                    self.local_app_data / "Microsoft/WindowsApps" / value,
+                ]
+                if app_id == "terminal":
+                    return candidates[1]
+                return next((path for path in candidates if path.is_file()), candidates[0])
+            if app_id in ("notepad", "calculator", "explorer"):
+                return self.system_root / value if app_id == "explorer" else self.system_root / "System32" / value
+            if app_id == "claude":
+                candidates = [
+                    self.local_app_data / "AnthropicClaude" / value,
+                    self.local_app_data / "Programs" / "Claude" / value,
+                    self.local_app_data / "Microsoft" / "WindowsApps" / value,
+                ]
+                return next((path for path in candidates if path.is_file()), candidates[0])
+            if app_id == "steam":
+                candidates = [
+                    Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam" / value,
+                    self.program_files / "Steam" / value,
+                ]
+                return next((path for path in candidates if path.is_file()), candidates[0])
+
         if app_id == "vscode":
             candidates = [
                 self.local_app_data / "Programs" / "Microsoft VS Code" / "Code.exe",
@@ -83,17 +155,22 @@ class WindowsApplicationLauncher:
                 "WINDOWS_REQUIRED", "Application launch requires Windows."
             )
         executable = self._resolve_executable(app_id)
-        if not executable.is_file():
+        protocol_text = executable.as_posix().lower() if isinstance(executable, ProtocolPath) else str(executable).lower()
+        protocol = isinstance(executable, ProtocolPath) or protocol_text.startswith(("ms-", "http:", "https:"))
+        if protocol:
+            command = ["explorer.exe", protocol_text]
+        elif not executable.is_file():
             raise WindowsActionError(
                 "APP_NOT_INSTALLED",
                 f"The allowlisted application '{app_id}' is not available on this Windows installation.",
             )
+        else:
+            command = [str(executable)]
         if target is not None and app_id not in ("vscode", "explorer"):
             raise WindowsActionError(
                 "APP_TARGET_NOT_SUPPORTED",
                 f"The allowlisted application '{app_id}' does not accept a folder target.",
             )
-        command = [str(executable)]
         if target is not None:
             if app_id == "vscode":
                 command.append("--new-window")
@@ -101,7 +178,7 @@ class WindowsApplicationLauncher:
         try:
             process = self._popen(
                 command,
-                cwd=str(executable.parent),
+                cwd=str(executable.parent if isinstance(executable, Path) else Path(self.system_root)),
                 shell=False,
                 env=_external_environment(),
                 close_fds=True,
@@ -113,7 +190,8 @@ class WindowsApplicationLauncher:
                 f"Windows could not launch the allowlisted application '{app_id}'.",
                 failure_class="transient",
             ) from error
-        return LaunchedApplication(app_id, int(process.pid), executable.name)
+        process_name = (executable.name if isinstance(executable, Path) else "explorer.exe")
+        return LaunchedApplication(app_id, int(process.pid), process_name)
 
 
 class AsyncWindowsApplicationLauncher:
@@ -122,6 +200,68 @@ class AsyncWindowsApplicationLauncher:
 
     async def launch(self, app_id: str, target: Path | None = None) -> LaunchedApplication:
         return await asyncio.to_thread(self._api.launch, app_id, target)
+
+
+class WindowsWindowController:
+    def apply(self, process_name: str, operation: str) -> dict[str, Any]:
+        if os.name != "nt":
+            raise WindowsActionError("WINDOWS_REQUIRED", "Window controls require Windows.")
+        import psutil
+        import win32con
+        import win32gui
+        import win32process
+        from pywintypes import error as Win32Error
+
+        matches: dict[int, int] = {}
+
+        def inspect_window(handle: int, _context: Any) -> bool:
+            if (not win32gui.IsWindowVisible(handle) or not win32gui.GetWindowText(handle)
+                    or win32gui.GetWindow(handle, win32con.GW_OWNER)):
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(handle)
+            try:
+                name = psutil.Process(pid).name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                return True
+            if name.casefold() == process_name.casefold():
+                matches[handle] = pid
+            return True
+
+        deadline = time.monotonic() + 4.0
+        while not matches:
+            win32gui.EnumWindows(inspect_window, None)
+            if matches or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        foreground = win32gui.GetForegroundWindow()
+        if not matches:
+            raise WindowsActionError("WINDOW_NOT_FOUND", f"No visible window for {process_name}.")
+        if foreground in matches:
+            handle = foreground
+        elif len(matches) == 1:
+            handle = next(iter(matches))
+        else:
+            raise WindowsActionError("WINDOW_AMBIGUOUS", "More than one window matches. Bring the intended window to the front.")
+        pid = matches[handle]
+        try:
+            if win32process.GetWindowThreadProcessId(handle)[1] != pid:
+                raise WindowsActionError("WINDOW_CHANGED", "The target window changed.")
+            if operation == "minimize":
+                win32gui.ShowWindow(handle, win32con.SW_MINIMIZE)
+                verified = win32gui.IsIconic(handle)
+            elif operation == "maximize":
+                win32gui.ShowWindow(handle, win32con.SW_MAXIMIZE)
+                verified = win32gui.GetWindowPlacement(handle)[1] == win32con.SW_SHOWMAXIMIZED
+            else:
+                if win32gui.IsIconic(handle):
+                    win32gui.ShowWindow(handle, win32con.SW_RESTORE)
+                win32gui.SetForegroundWindow(handle)
+                verified = win32gui.GetForegroundWindow() == handle
+        except Win32Error as error:
+            raise WindowsActionError("WINDOW_CONTROL_FAILED", "Windows did not allow this window change.") from error
+        if not verified:
+            raise WindowsActionError("WINDOW_CONTROL_UNVERIFIED", "The target window did not reach the requested state.")
+        return {"process_name": process_name, "process_id": pid, "operation": operation}
 
 
 @dataclass(frozen=True, slots=True)

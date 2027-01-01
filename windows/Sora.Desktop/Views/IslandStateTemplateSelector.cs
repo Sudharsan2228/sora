@@ -12,6 +12,7 @@ public sealed class IslandStateTemplateSelector : DataTemplateSelector
     public DataTemplate? Listening { get; set; }
     public DataTemplate? Transcribing { get; set; }
     public DataTemplate? Thinking { get; set; }
+    public DataTemplate? Activating { get; set; }
     public DataTemplate? Speaking { get; set; }
     public DataTemplate? Executing { get; set; }
     public DataTemplate? Planning { get; set; }
@@ -36,6 +37,7 @@ public sealed class IslandStateTemplateSelector : DataTemplateSelector
             IslandState.Listening => Listening,
             IslandState.Transcribing => Transcribing,
             IslandState.Thinking => Thinking,
+            IslandState.Activating => Activating,
             IslandState.Speaking => Speaking,
             IslandState.Executing => Executing,
             IslandState.Planning => Planning,

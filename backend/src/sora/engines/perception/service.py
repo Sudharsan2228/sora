@@ -309,6 +309,15 @@ class PerceptionService:
                 ),
             )
 
+        if expected_outcome.type == "python_exit":
+            result = execution_output or {}
+            return self._result(
+                source="execution.editor.python",
+                observation_type="python_exit",
+                payload={key: result.get(key) for key in ("return_code", "stdout", "stderr")},
+                summary=f"Reviewed Python process returned {result.get('return_code')}",
+            )
+
         if expected_outcome.type == "terminal_exit_code":
             if self.terminal is None or expected_outcome.terminal_probe is None:
                 return self._result(

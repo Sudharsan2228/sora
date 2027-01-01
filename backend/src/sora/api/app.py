@@ -13,12 +13,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from sora import __version__
 from sora.api.routes import agent, conversations, events, memory, presence, system, voice, workflows
 from sora.config import Settings
+from sora.conversation.editor import EditorService, VSCodeBridge
 from sora.conversation.service import TurnService
 from sora.core.errors import SoraError
 from sora.core.events import EventBus
 from sora.core.ids import new_id
 from sora.engines.cognitive.personality import PersonalityController
 from sora.engines.cognitive.structured import StructuredGenerator
+from sora.engines.execution.editor_python import EDITOR_PYTHON, execute_editor_python
 from sora.engines.execution.gateway import ExecutionGateway
 from sora.engines.memory import MemoryStore
 from sora.engines.orchestration.orchestrator import Orchestrator
@@ -118,6 +120,7 @@ async def lifespan(app: FastAPI):
         windows_adapters = WindowsSkillAdapters()
         skills = SkillRegistry(db)
         await skills.register_builtins(windows_adapters)
+        await skills.register(EDITOR_PYTHON, execute_editor_python)
         security = SecurityEngine(workspace_root)
         audit = AuditLogger(db)
         windows = windows_adapters.foreground
@@ -181,6 +184,10 @@ async def lifespan(app: FastAPI):
             orchestrator=orchestrator,
             memory=memory_store,
             voice=voice_service,
+            editor=EditorService(
+                db, VSCodeBridge(windows), structured, workspace_root,
+                settings.data_dir, tasks_repository, windows_adapters.applications,
+            ),
         )
         voice_service.attach_turns(turns)
         app.state.services = Services(

@@ -301,54 +301,24 @@
         </DataTemplate.Triggers>
     </DataTemplate>
 
-    <!-- Resting island: 120 x 26. Logo opens chat; circular control starts voice directly. -->
+    <!-- Dormant notch: compact SORA brand mark, no text or persistent controls. -->
     <DataTemplate x:Key="IdleTemplate">
-        <Grid Margin="8,0,4,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="22"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="30"/>
-            </Grid.ColumnDefinitions>
-            <Button Width="22" Height="22" Style="{StaticResource IslandIconButton}"
-                    Command="{Binding ToggleConversationCommand}"
-                    AutomationProperties.Name="Open SORA conversation">
-                <Image Width="13" Height="13" Source="{StaticResource SoraBrandMark}"/>
-            </Button>
-            <TextBlock Grid.Column="1" Text="SORA" Foreground="{StaticResource IslandText}"
-                       FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="4,0"/>
-            <Button Grid.Column="2" Width="26" Height="22" Style="{StaticResource IslandIconButton}"
-                    Command="{Binding Conversation.VoiceCommand}"
-                    AutomationProperties.Name="Start voice from resting island">
-                <Grid Width="17" Height="17">
-                    <Ellipse Fill="#07110F" Stroke="#6600DDB0" StrokeThickness="1.2"/>
-                    <Ellipse Width="7" Height="7" Fill="{StaticResource IslandEmerald}"/>
-                </Grid>
-            </Button>
+        <Grid Width="120" Height="14" VerticalAlignment="Top">
+            <Border Background="{StaticResource IslandBlack}" Height="14"
+                    CornerRadius="0,0,7,7" BorderBrush="#12FFFFFF" BorderThickness="1,0,1,1">
+                <Image Width="10" Height="10" Source="{StaticResource SoraBrandMark}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0.92"/>
+            </Border>
         </Grid>
     </DataTemplate>
 
     <DataTemplate x:Key="HoverTemplate">
-        <Grid Margin="12,0,5,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="20"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="30"/>
-            </Grid.ColumnDefinitions>
-            <Button Width="20" Height="24" Style="{StaticResource IslandIconButton}"
-                    Command="{Binding ToggleConversationCommand}"
-                    AutomationProperties.Name="Open SORA conversation">
-                <Image Width="13" Height="13" Source="{StaticResource SoraBrandMark}"/>
-            </Button>
-            <TextBlock Grid.Column="1" Text="SORA" Foreground="{StaticResource IslandText}"
-                       FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="5,0"/>
-            <Button Grid.Column="2" Width="26" Height="24" Style="{StaticResource IslandIconButton}"
-                    Command="{Binding Conversation.VoiceCommand}"
-                    AutomationProperties.Name="Start voice from resting island">
-                <Grid Width="18" Height="18">
-                    <Ellipse Fill="#07110F" Stroke="#6600DDB0" StrokeThickness="1.2"/>
-                    <Ellipse Width="7" Height="7" Fill="{StaticResource IslandEmerald}"/>
-                </Grid>
-            </Button>
+        <Grid Width="120" Height="14" VerticalAlignment="Top">
+            <Border Background="{StaticResource IslandHoverBlack}" Height="14"
+                    CornerRadius="0,0,7,7" BorderBrush="#20FFFFFF" BorderThickness="1,0,1,1">
+                <Image Width="11" Height="11" Source="{StaticResource SoraBrandMark}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="1"/>
+            </Border>
         </Grid>
     </DataTemplate>
 
@@ -403,6 +373,14 @@
                 </Grid>
             </Border>
         </Grid>
+    </DataTemplate>
+
+    <DataTemplate x:Key="ActivatingTemplate">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0">
+            <Image Width="16" Height="16" Margin="0,0,9,0" Source="{StaticResource SoraBrandMark}"/>
+            <TextBlock Text="Activating microphone…" Foreground="{StaticResource IslandText}"
+                       FontSize="12.5" FontWeight="SemiBold"/>
+        </StackPanel>
     </DataTemplate>
 
     <DataTemplate x:Key="ThinkingTemplate">
@@ -495,28 +473,12 @@
     </DataTemplate>
 
     <DataTemplate x:Key="MutedTemplate">
-        <Grid Margin="12,8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="40"/>
-            </Grid.ColumnDefinitions>
-            <Button Width="36" Height="34" VerticalAlignment="Center"
-                    Style="{StaticResource IslandIconButton}"
-                    Command="{Binding ToggleConversationCommand}"
-                    AutomationProperties.Name="Open SORA conversation">
-                <Image Width="16" Height="16" Source="{StaticResource SoraBrandMark}"/>
-            </Button>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,8,0">
-                <TextBlock Text="Muted" Foreground="{StaticResource IslandText}"
-                           FontSize="11.5" FontWeight="SemiBold"/>
-                <TextBlock Text="{Binding Conversation.MutedCaption}" Foreground="{StaticResource IslandMutedText}"
-                           FontSize="9" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
-            </StackPanel>
-            <Button Grid.Column="2" Style="{StaticResource VoiceOrbButton}" Width="34" Height="34"
-                    Content="{Binding Conversation.VoiceControlGlyph}"
-                    Command="{Binding Conversation.VoiceCommand}"
-                    AutomationProperties.Name="{Binding Conversation.VoiceControlLabel}"/>
+        <Grid Width="120" Height="14" VerticalAlignment="Top">
+            <Border Background="{StaticResource IslandBlack}" Height="14"
+                    CornerRadius="0,0,7,7" BorderBrush="#12FFFFFF" BorderThickness="1,0,1,1">
+                <Ellipse Width="5" Height="5" Fill="#60716F" Opacity="0.72"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
         </Grid>
     </DataTemplate>
 
@@ -764,12 +726,14 @@
                 <TextBlock Text="Permission required" Foreground="{StaticResource IslandText}"
                            FontSize="11" FontWeight="SemiBold"/>
             </StackPanel>
-            <TextBlock Grid.Row="1" Text="{Binding Message}" Foreground="{StaticResource IslandMutedText}"
-                       FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,8,0,9"/>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,8,0,9">
+                <TextBlock Text="{Binding Conversation.Approval.Review}" Foreground="{StaticResource IslandMutedText}"
+                           FontSize="11" TextWrapping="Wrap"/>
+            </ScrollViewer>
             <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="Deny" IsEnabled="False" MinWidth="72" Height="28"
+                <Button Content="Deny" Command="{Binding Conversation.RejectCommand}" MinWidth="72" Height="28"
                         Style="{StaticResource IslandIconButton}" Margin="0,0,7,0"/>
-                <Button Content="Approve" IsEnabled="False" MinWidth="78" Height="28"
+                <Button Content="Approve" Command="{Binding Conversation.ApproveCommand}" MinWidth="78" Height="28"
                         Background="#073B30" Foreground="{StaticResource IslandEmerald}"
                         Style="{StaticResource IslandIconButton}"/>
             </StackPanel>

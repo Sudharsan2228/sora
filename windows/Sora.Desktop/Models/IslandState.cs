@@ -21,5 +21,6 @@ public enum IslandState
     Offline,
     Hidden,
     CeilingRest,
-    CeilingHover
+    CeilingHover,
+    Activating
 }

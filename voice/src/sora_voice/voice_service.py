@@ -41,6 +41,7 @@ import numpy as np
 from sora_voice import __version__, rpc
 from sora_voice.streaming_vad import (
     SAMPLE_RATE_16K,
+    AdaptiveNoiseGate,
     Endpointer,
     FrameSlicer,
     SpeechStarted,
@@ -99,13 +100,16 @@ class WorkerConfig:
     barge_in_enabled: bool = True
     echo_mode: str = "headset"  # "headset" (barge-in baseline) or "speaker" (echo-gated, no voice barge-in)
     echo_guard_ms: int = 180
-    vad_threshold: float = 0.5
+    vad_threshold: float = 0.65
     neg_threshold: float = 0.35
-    min_speech_ms: int = 250
-    confirm_ms: int = 160
-    endpoint_silence_ms: int = 500
+    min_speech_ms: int = 300
+    confirm_ms: int = 300
+    endpoint_silence_ms: int = 1000
     preroll_ms: int = 400
     max_utterance_seconds: float = 30.0
+    noise_suppression: bool = True
+    interruption_sensitivity: float = 0.65
+    pause_tolerance_ms: int = 1000
     partial_transcripts: bool = True
     partial_interval_seconds: float = 0.9
     level_interval_seconds: float = 0.08
@@ -126,20 +130,20 @@ class WorkerConfig:
             if key in ("echo_mode",):
                 if value not in ("headset", "speaker"):
                     raise rpc.RpcError("VOICE_CONFIG_INVALID", "echo_mode must be 'headset' or 'speaker'.")
-            elif key in ("barge_in_enabled", "partial_transcripts"):
+            elif key in ("barge_in_enabled", "partial_transcripts", "noise_suppression"):
                 if not isinstance(value, bool):
                     raise rpc.RpcError("VOICE_CONFIG_INVALID", f"'{key}' must be a boolean.")
             elif key == "output_volume":
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 <= float(value) <= 1.5:
                     raise rpc.RpcError("VOICE_CONFIG_INVALID", "output_volume must be a number between 0 and 1.5.")
                 value = float(value)
-            elif key in ("vad_threshold", "neg_threshold"):
+            elif key in ("vad_threshold", "neg_threshold", "interruption_sensitivity"):
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.0 < float(value) < 1.0:
                     raise rpc.RpcError("VOICE_CONFIG_INVALID", f"'{key}' must be between 0 and 1.")
                 value = float(value)
             elif key in (
                 "echo_guard_ms", "min_speech_ms", "confirm_ms", "endpoint_silence_ms",
-                "preroll_ms", "partial_interval_seconds", "level_interval_seconds",
+                "pause_tolerance_ms", "preroll_ms", "partial_interval_seconds", "level_interval_seconds",
                 "capture_read_timeout_seconds",
             ):
                 if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) < 0:
@@ -230,7 +234,14 @@ class VoiceService:
 
         self._endpointer = self._new_endpointer()
         self._slicer = FrameSlicer()
+        self._noise_gate = AdaptiveNoiseGate()
+        self._barge_epoch: int | None = None
+        self._barge_samples = 0
         self._capture_task: asyncio.Task[None] | None = None
+        self._manual_capture: UtteranceReady | None = None
+        self._testing_capture = False
+        self._test_speech_detected = False
+        self._test_peak = 0.0
         self._synth_task: asyncio.Task[None] | None = None
         self._synth_queue: asyncio.Queue[_SpeechJob] | None = None
 
@@ -297,7 +308,7 @@ class VoiceService:
             neg_threshold=c.neg_threshold,
             min_speech_ms=c.min_speech_ms,
             confirm_ms=c.confirm_ms,
-            min_silence_ms=c.endpoint_silence_ms,
+            min_silence_ms=max(c.endpoint_silence_ms, c.pause_tolerance_ms),
             preroll_ms=c.preroll_ms,
             max_utterance_seconds=c.max_utterance_seconds,
         )
@@ -331,6 +342,7 @@ class VoiceService:
             rpc.CMD_PING: self._cmd_ping,
             rpc.CMD_SESSION_START: self._cmd_session_start,
             rpc.CMD_SESSION_STOP: self._cmd_session_stop,
+            rpc.CMD_CAPTURE_FINISH: self._cmd_capture_finish,
             rpc.CMD_SPEAK: self._cmd_speak,
             rpc.CMD_SPEAK_FINISH: self._cmd_speak_finish,
             rpc.CMD_SPEECH_CANCEL: self._cmd_speech_cancel,
@@ -380,6 +392,7 @@ class VoiceService:
             raise rpc.RpcError("VOICE_WORKER_CLOSED", "The voice worker is shutting down.")
         if self._session_active:
             return {"state": self._state, "already_active": True, "profile_id": self._profile.id if self._profile else None}
+        testing = _payload.get("microphone_test") is True
         loop = asyncio.get_running_loop()
         if self._vad is None:
             vad = self._vad_factory()
@@ -389,7 +402,7 @@ class VoiceService:
                 await self._publish(rpc.EVT_DEVICE_ERROR, {"code": "VOICE_VAD_UNAVAILABLE", "message": str(error)})
                 raise rpc.RpcError("VOICE_VAD_UNAVAILABLE", f"Voice activity detection could not load: {error}") from error
             self._vad = vad
-        if self._transcriber is None:
+        if self._transcriber is None and not testing:
             try:
                 transcriber = self._transcriber_factory()
                 await loop.run_in_executor(None, getattr(transcriber, "load", lambda: None))
@@ -404,8 +417,9 @@ class VoiceService:
             await self._publish(rpc.EVT_DEVICE_ERROR, {"code": "VOICE_MIC_UNAVAILABLE", "message": str(error)})
             raise rpc.RpcError("VOICE_MIC_UNAVAILABLE", f"Microphone capture could not start: {error}") from error
         try:
-            output = self._output_factory(self._config)
-            output.set_drained_callback(self._on_output_drained)
+            output = None if testing else self._output_factory(self._config)
+            if output is not None:
+                output.set_drained_callback(self._on_output_drained)
         except Exception as error:
             try:
                 await loop.run_in_executor(None, source.stop)
@@ -416,6 +430,9 @@ class VoiceService:
 
         self._source = source
         self._output = output
+        self._testing_capture = testing
+        self._test_speech_detected = False
+        self._test_peak = 0.0
         self._endpointer = self._new_endpointer()
         self._slicer.reset()
         try:
@@ -429,8 +446,9 @@ class VoiceService:
         self._session_active = True
         self._session_started = time.monotonic()
         self._metrics["sessions_started"] += 1
-        self._synth_queue = asyncio.Queue()
-        self._synth_task = asyncio.create_task(self._synth_loop(), name="sora-voice-synth")
+        if not testing:
+            self._synth_queue = asyncio.Queue()
+            self._synth_task = asyncio.create_task(self._synth_loop(), name="sora-voice-synth")
         self._state = "idle"
         await self._set_state("listening", {"session": True})
         self._capture_task = asyncio.create_task(self._capture_loop(), name="sora-voice-capture")
@@ -447,8 +465,19 @@ class VoiceService:
         await self._stop_session()
         return {"state": self._state, "already_stopped": False}
 
+    async def _cmd_capture_finish(self, _payload: dict[str, Any]) -> dict[str, Any]:
+        if not self._session_active or self._state != "listening" or self._manual_capture is not None:
+            return {"result": "busy"}
+        self._manual_capture = self._endpointer.flush()
+        if self._manual_capture is None:
+            await self._stop_session()
+            return {"result": "stopped"}
+        return {"result": "submitted"}
+
     async def _stop_session(self) -> None:
         self._session_active = False
+        self._manual_capture = None
+        self._testing_capture = False
         loop = asyncio.get_running_loop()
         capture = self._capture_task
         self._capture_task = None
@@ -482,6 +511,9 @@ class VoiceService:
                 logger.debug("voice output close failed", exc_info=True)
         self._endpointer.reset()
         self._slicer.reset()
+        self._noise_gate = AdaptiveNoiseGate()
+        self._barge_epoch = None
+        self._barge_samples = 0
         if self._vad is not None:
             try:
                 await loop.run_in_executor(None, self._vad.reset)
@@ -561,12 +593,13 @@ class VoiceService:
             key in changed
             for key in (
                 "vad_threshold", "neg_threshold", "min_speech_ms", "confirm_ms",
-                "endpoint_silence_ms", "preroll_ms", "max_utterance_seconds",
+                "endpoint_silence_ms", "pause_tolerance_ms", "preroll_ms", "max_utterance_seconds",
             )
         )
         if endpointer_changed:
             was_speaking = self._endpointer.speaking
             self._endpointer = self._new_endpointer()
+            self._barge_samples = 0
             if was_speaking:
                 self._endpointer.reset()
         applies_now = [key for key in changed if key not in ("input_device", "output_device")]
@@ -584,6 +617,9 @@ class VoiceService:
             "min_speech_ms": c.min_speech_ms,
             "confirm_ms": c.confirm_ms,
             "endpoint_silence_ms": c.endpoint_silence_ms,
+            "pause_tolerance_ms": c.pause_tolerance_ms,
+            "interruption_sensitivity": c.interruption_sensitivity,
+            "noise_suppression": c.noise_suppression,
             "preroll_ms": c.preroll_ms,
             "max_utterance_seconds": c.max_utterance_seconds,
             "partial_transcripts": c.partial_transcripts,
@@ -601,6 +637,7 @@ class VoiceService:
             "profile_id": self._profile.id if self._profile else None,
             "config": self.config_snapshot(),
             "metrics": dict(self._metrics),
+            "microphone_test": {"speech_detected": self._test_speech_detected, "peak_level": self._test_peak},
         }
 
     # -- capture loop -----------------------------------------------------------
@@ -626,6 +663,11 @@ class VoiceService:
                     )
                     await self._fail_session()
                     return
+                if self._manual_capture is not None:
+                    captured, self._manual_capture = self._manual_capture, None
+                    self._slicer.reset()
+                    await self._handle_utterance(captured.audio, captured.speech_ms)
+                    continue
                 if block is None or len(block) == 0:
                     continue
                 await self.process_audio(block)
@@ -651,28 +693,38 @@ class VoiceService:
             await self.process_frame(frame)
 
     async def process_frame(self, frame: np.ndarray) -> None:
-        if not self._session_active or self._output is None or self._vad is None:
+        if not self._session_active or self._vad is None or self._manual_capture is not None:
             return
         loop = asyncio.get_running_loop()
         now = time.monotonic()
+        output = self._output
+        playback_epoch = self._playback_epoch()
         gate_mic = False
         if self._config.echo_mode != "headset" or not self._config.barge_in_enabled:
             # Speaker mode / barge-in off: gate SORA's own playback out of the
             # VAD and keep ignoring the mic briefly after it ends. No software
             # echo cancellation is claimed.
-            if self._output.has_pending():
+            if output is not None and output.has_pending():
                 self._mic_guard_until = now + self._config.echo_guard_ms / 1000.0
                 gate_mic = True
             elif now < self._mic_guard_until:
                 gate_mic = True
         if gate_mic:
+            if self._barge_epoch is not None or self._endpointer.speaking:
+                self._endpointer.reset()
+                self._barge_epoch = None
+                self._barge_samples = 0
             self._vad.reset()
             return
 
         if now - self._last_level_at >= self._config.level_interval_seconds:
             self._last_level_at = now
             rms = float(np.sqrt(np.mean(np.square(frame, dtype=np.float64))))
-            await self._publish(rpc.EVT_AUDIO_LEVEL, {"source": "input", "level": round(min(1.0, rms * 4.0), 4)})
+            level = round(min(1.0, rms * 4.0), 4)
+            if self._testing_capture:
+                self._test_peak = max(self._test_peak, level)
+            else:
+                await self._publish(rpc.EVT_AUDIO_LEVEL, {"source": "input", "level": level})
 
         try:
             probability = await loop.run_in_executor(None, self._vad.probability, frame)
@@ -688,28 +740,54 @@ class VoiceService:
             await self._fail_session()
             return
 
-        signals = self._endpointer.feed(probability, frame)
+        if not self._session_active or self._manual_capture is not None or playback_epoch != self._playback_epoch():
+            return
+        if self._barge_epoch != playback_epoch:
+            self._endpointer.reset()
+            self._barge_epoch = playback_epoch
+            self._barge_samples = 0
+        if playback_epoch is not None:
+            threshold = max(self._config.vad_threshold, 1.0 - 0.45 * self._config.interruption_sensitivity)
+            if probability < threshold:
+                self._endpointer.reset()
+                self._barge_samples = 0
+                return
+            self._barge_samples += frame.size
+
+        filtered = (
+            self._noise_gate.process(frame, speech_probability=probability)
+            if self._config.noise_suppression else frame
+        )
+        signals = self._endpointer.feed(probability, filtered)
+        if self._testing_capture:
+            self._test_speech_detected |= any(isinstance(signal, (SpeechStarted, UtteranceReady)) for signal in signals)
+            return
+        if playback_epoch is not None:
+            if self._barge_samples >= SAMPLE_RATE_16K // 2 and self._endpointer.speaking:
+                self._barge_epoch = None
+                self._barge_samples = 0
+                self._handle_speech_started()
+                await self._handle_barge_in(playback_epoch)
+            return
+
         for signal in signals:
             if isinstance(signal, SpeechStarted):
-                await self._handle_speech_started()
+                self._handle_speech_started()
             elif isinstance(signal, UtteranceReady):
                 await self._handle_utterance(signal.audio, signal.speech_ms)
             elif isinstance(signal, UtteranceDiscarded):
                 self._metrics["utterances_discarded"] += 1
+
         await self._maybe_partial()
 
     # -- listening / transcription ----------------------------------------------
 
-    async def _handle_speech_started(self) -> None:
-        if self._active_speech_epoch() is not None:
-            await self._handle_barge_in()
-        else:
-            self._partial_gen += 1
-            # The first partial for this utterance is allowed once ~0.35 s of
-            # confirmed speech exists; later ones follow the configured interval.
-            self._last_partial_at = (
-                time.monotonic() - max(0.0, self._config.partial_interval_seconds) + 0.35
-            )
+    def _handle_speech_started(self) -> None:
+        self._partial_gen += 1
+        # Delay the first partial until there is enough speech to be useful.
+        self._last_partial_at = (
+            time.monotonic() - max(0.0, self._config.partial_interval_seconds) + 0.35
+        )
 
     def _active_speech_epoch(self) -> int | None:
         epoch = self._speaking_epoch
@@ -717,9 +795,14 @@ class VoiceService:
             return None
         return epoch
 
-    async def _handle_barge_in(self) -> None:
+    def _playback_epoch(self) -> int | None:
         epoch = self._active_speech_epoch()
-        if epoch is None:
+        if epoch is not None and self._output is not None and self._output.has_pending(epoch):
+            return epoch
+        return None
+
+    async def _handle_barge_in(self, epoch: int) -> None:
+        if epoch != self._active_speech_epoch():
             return
         loop = asyncio.get_running_loop()
         self._metrics["barge_ins"] += 1
@@ -790,6 +873,8 @@ class VoiceService:
         self._metrics["transcription_seconds_total"] += float(getattr(transcript, "elapsed_seconds", 0.0))
         text = " ".join(str(getattr(transcript, "text", "")).split())
         await self._set_state("listening")
+        if not text or (text.startswith("[") and text.endswith("]")):
+            return
         await self._publish(
             rpc.EVT_TRANSCRIPT_FINAL,
             {

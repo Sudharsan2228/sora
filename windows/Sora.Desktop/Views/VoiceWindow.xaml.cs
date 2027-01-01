@@ -13,7 +13,9 @@ public partial class VoiceWindow : Window
     private sealed record VoiceWorker(bool Connected, string? Version, string? LastError);
     private sealed record VoiceSession(bool Active, string? Id, string? ProfileId);
     private sealed record VoiceSettings(JsonElement InputDevice, JsonElement OutputDevice, string EchoMode,
-        bool BargeInEnabled, double OutputVolume, bool PartialTranscripts, double Speed);
+        bool BargeInEnabled, double OutputVolume, bool PartialTranscripts, double Speed,
+        bool NoiseSuppression, double VadThreshold, int PauseToleranceMs, double InterruptionSensitivity);
+    private sealed record MicrophoneTest(bool SpeechDetected, double PeakLevel);
     private sealed record VoiceStatus(bool Enabled, string State, VoiceWorker Worker, VoiceSession Session,
         string? ActiveProfileId, VoiceSettings Settings);
     private sealed record Microphone(bool Allowed);
@@ -144,6 +146,10 @@ public partial class VoiceWindow : Window
         PartialTranscripts.IsChecked = settings.PartialTranscripts;
         Speed.Text = settings.Speed.ToString("0.0#", CultureInfo.InvariantCulture);
         Volume.Text = settings.OutputVolume.ToString("0.0#", CultureInfo.InvariantCulture);
+        NoiseSuppression.IsChecked = settings.NoiseSuppression;
+        SpeechThreshold.Text = settings.VadThreshold.ToString("0.00", CultureInfo.InvariantCulture);
+        PauseTolerance.Text = settings.PauseToleranceMs.ToString(CultureInfo.InvariantCulture);
+        InterruptionSensitivity.Text = settings.InterruptionSensitivity.ToString("0.00", CultureInfo.InvariantCulture);
     }
 
     private void Profiles_SelectionChanged(object sender, SelectionChangedEventArgs e) => ShowProfile(Selected);
@@ -213,9 +219,12 @@ public partial class VoiceWindow : Window
     {
         if (_loading) return;
         if (!double.TryParse(Speed.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double speed)
-            || !double.TryParse(Volume.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double volume))
+            || !double.TryParse(Volume.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double volume)
+            || !double.TryParse(SpeechThreshold.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double threshold)
+            || !double.TryParse(InterruptionSensitivity.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double sensitivity)
+            || !int.TryParse(PauseTolerance.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pause))
         {
-            Status.Text = "Enter numbers for speaking speed and output volume.";
+            Status.Text = "Enter valid numbers for the voice settings.";
             return;
         }
         await RunAsync(async token =>
@@ -225,6 +234,11 @@ public partial class VoiceWindow : Window
                 echo_mode = EchoMode.SelectedIndex == 1 ? "speaker" : "headset",
                 barge_in_enabled = BargeIn.IsChecked == true,
                 partial_transcripts = PartialTranscripts.IsChecked == true,
+                noise_suppression = NoiseSuppression.IsChecked == true,
+                vad_threshold = threshold,
+                interruption_sensitivity = sensitivity,
+                endpoint_silence_ms = pause,
+                pause_tolerance_ms = pause,
                 speed,
                 output_volume = volume
             }, token);
@@ -232,6 +246,22 @@ public partial class VoiceWindow : Window
             Status.Text = "Voice behaviour saved.";
         });
     }
+
+    private async void TestMicrophone_Click(object sender, RoutedEventArgs e) => await RunAsync(async token =>
+    {
+        Status.Text = "Speak a short sentence now. This test does not submit a command.";
+        var result = await _core.RequestAsync<MicrophoneTest>(HttpMethod.Post, "/voice/microphone/test", null, token);
+        Status.Text = result.SpeechDetected ? "Speech detected." : result.PeakLevel > 0.01
+            ? "The microphone picked up sound, but no speech was detected."
+            : "Little or no sound reached the microphone.";
+    });
+
+    private async void ResetBehaviour_Click(object sender, RoutedEventArgs e) => await RunAsync(async token =>
+    {
+        await _core.RequestAsync<JsonElement>(HttpMethod.Post, "/voice/settings/reset", null, token);
+        await LoadAllAsync(token);
+        Status.Text = "Voice defaults restored.";
+    });
 
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(async token =>
     {

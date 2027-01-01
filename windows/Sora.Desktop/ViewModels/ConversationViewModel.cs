@@ -65,6 +65,7 @@ public sealed class ConversationViewModel : INotifyPropertyChanged, IDisposable
     private bool _voiceActive;
     private bool _micAllowed = true;
     private bool _muted;
+    private readonly DispatcherTimer _muteRetractTimer;
     private string? _conversationId;
     private string _latestAnswer = "";
     private string? _ownedVoiceSession;
@@ -91,6 +92,12 @@ public sealed class ConversationViewModel : INotifyPropertyChanged, IDisposable
         _refresh.Tick += async (_, _) => await RefreshConversationAsync();
         _voiceRefresh = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
         _voiceRefresh.Tick += async (_, _) => await RefreshVoiceAsync();
+        _muteRetractTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+        _muteRetractTimer.Tick += (_, _) =>
+        {
+            _muteRetractTimer.Stop();
+            SetMuted(false);
+        };
         ConnectCommand = new ChatCommand(OpenAsync, () => !_working && !_ready);
         SendCommand = new ChatCommand(SendAsync, () => CanSend);
         VoiceCommand = new ChatCommand(VoiceControlAsync, () => !_working);
@@ -202,10 +209,8 @@ public sealed class ConversationViewModel : INotifyPropertyChanged, IDisposable
     public string MicSilenceHint => "No audio is reaching SORA from this microphone. Check the Windows microphone mute, the laptop mic-mute key, or the selected input device.";
     public string VoiceStatusLine => _voiceActive ? VoicePhase switch
         {
-            "listening" => string.IsNullOrWhiteSpace(PartialTranscript)
-                ? (MicSilent ? "No audio — check microphone mute" : "Listening on this device") : PartialTranscript,
-            "transcribing" => string.IsNullOrWhiteSpace(PartialTranscript)
-                ? "Turning your speech into text" : PartialTranscript,
+            "listening" => MicSilent ? "No audio — check microphone mute" : "Listening on this device",
+            "transcribing" => "Turning your speech into text",
             "thinking" => "Thinking about your request",
             "speaking" => "SORA is answering out loud",
             "interrupted" => "Speech interrupted · microphone still on",
@@ -272,6 +277,33 @@ public sealed class ConversationViewModel : INotifyPropertyChanged, IDisposable
         // live so completed spoken answers stay synchronized with shared history.
         if (!_voiceActive) _refresh.Stop();
     }
+
+    internal Task StartVoiceOnlyAsync() => WorkAsync(async () =>
+    {
+        if (!_ready) await ConnectCoreAsync();
+        await StartVoiceCoreAsync();
+    });
+
+    internal Task UseActiveVoiceAsync() => WorkAsync(async () =>
+    {
+        if (_ownedVoiceSession is not { } sessionId) return;
+        switch (VoicePhase)
+        {
+            case "speaking":
+                await InterruptVoiceCoreAsync();
+                break;
+            case "thinking":
+            case "transcribing":
+                var result = await Post<JsonElement>("/voice/processing/cancel", new { session_id = sessionId });
+                VoiceCaption = result.GetProperty("requested").GetBoolean()
+                    ? "Cancellation requested" : "No operation can be cancelled";
+                break;
+            default:
+                ApplyVoice(await Post<VoiceSnapshot>("/voice/capture/finish", new { session_id = sessionId }));
+                if (!_voiceActive && !_isOpen) _refresh.Stop();
+                break;
+        }
+    });
 
     internal async Task StopOwnedVoiceAsync()
     {
@@ -369,12 +401,7 @@ public sealed class ConversationViewModel : INotifyPropertyChanged, IDisposable
             await WorkAsync(StartVoiceCoreAsync);
             return;
         }
-        if (VoicePhase == "speaking")
-        {
-            await WorkAsync(InterruptVoiceCoreAsync);
-            return;
-        }
-        await WorkAsync(() => StopVoiceCoreAsync(mutedFeedback: true));
+        await UseActiveVoiceAsync();
     }
 
     private Task InterruptVoiceAsync() => WorkAsync(InterruptVoiceCoreAsync);
@@ -633,6 +660,15 @@ public sealed class ConversationViewModel : INotifyPropertyChanged, IDisposable
         if (!_voiceActive) VoicePhase = value ? "muted" : "idle";
         NotifyVoiceState();
         VoiceChanged?.Invoke();
+        if (value)
+        {
+            _muteRetractTimer.Stop();
+            _muteRetractTimer.Start();
+        }
+        else
+        {
+            _muteRetractTimer.Stop();
+        }
     }
 
     private void OnConversationContentChanged()

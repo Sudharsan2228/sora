@@ -51,6 +51,7 @@ from sora.schemas import (
 from sora.voice.chunking import SpeechChunker
 from sora.voice.profiles import VoiceProfileError, VoiceProfileService
 from sora.voice.worker_client import (
+    CMD_CAPTURE_FINISH,
     CMD_CONFIG_UPDATE,
     CMD_DEVICES_LIST,
     CMD_DEVICES_SELECT,
@@ -89,8 +90,11 @@ DEFAULT_VOICE_SETTINGS: dict[str, Any] = {
     "wake_word_enabled": False,
     "push_to_talk_enabled": True,
     "partial_transcripts": True,
-    "endpoint_silence_ms": 500,
-    "vad_threshold": 0.5,
+    "endpoint_silence_ms": 1000,
+    "vad_threshold": 0.65,
+    "noise_suppression": True,
+    "interruption_sensitivity": 0.65,
+    "pause_tolerance_ms": 1000,
     "language": "en",
     "speed": 1.0,
 }
@@ -104,6 +108,9 @@ _WORKER_SETTING_KEYS = (
     "partial_transcripts",
     "endpoint_silence_ms",
     "vad_threshold",
+    "noise_suppression",
+    "interruption_sensitivity",
+    "pause_tolerance_ms",
 )
 
 _LEVEL_PUBLISH_INTERVAL = 0.1
@@ -171,6 +178,16 @@ def validate_voice_settings_changes(current: dict[str, Any], changes: dict[str, 
         elif key == "endpoint_silence_ms":
             if isinstance(value, bool) or not isinstance(value, int) or not 100 <= value <= 5000:
                 raise SoraError("VOICE_SETTING_INVALID", "endpoint_silence_ms must be an integer between 100 and 5000.", status_code=422)
+        elif key == "pause_tolerance_ms":
+            if isinstance(value, bool) or not isinstance(value, int) or not 500 <= value <= 3000:
+                raise SoraError("VOICE_SETTING_INVALID", "pause_tolerance_ms must be an integer between 500 and 3000.", status_code=422)
+        elif key == "interruption_sensitivity":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0.05 <= float(value) <= 0.99:
+                raise SoraError("VOICE_SETTING_INVALID", "interruption_sensitivity must be between 0.05 and 0.99.", status_code=422)
+            value = float(value)
+        elif key == "noise_suppression":
+            if not isinstance(value, bool):
+                raise SoraError("VOICE_SETTING_INVALID", "noise_suppression must be a boolean.", status_code=422)
         elif key == "language":
             if value not in ("en",):
                 raise SoraError("VOICE_SETTING_INVALID", "Only language 'en' is supported by the configured voice engine.", status_code=422)
@@ -330,6 +347,8 @@ class VoiceService:
         self._turns: dict[str, VoiceTurn] = {}
         self._turn_order: deque[str] = deque()
         self._active_turn_id: str | None = None
+        self._transcribing_id: str | None = None
+        self._discard_transcript: str | None = None
         self._processed_utterances: deque[str] = deque(maxlen=200)
         self._processed_set: set[str] = set()
 
@@ -522,10 +541,10 @@ class VoiceService:
     def _worker_settings_payload(self, settings: dict[str, Any]) -> dict[str, Any]:
         payload = {key: settings[key] for key in _WORKER_SETTING_KEYS}
         threshold = float(settings["vad_threshold"])
-        payload["neg_threshold"] = round(min(0.35, threshold * 0.7), 3)
-        payload["min_speech_ms"] = 250
-        payload["confirm_ms"] = 160
-        payload["preroll_ms"] = 400
+        payload["neg_threshold"] = round(min(0.35, threshold * 0.54), 3)
+        payload["min_speech_ms"] = 300
+        payload["confirm_ms"] = 300
+        payload["preroll_ms"] = 300
         return payload
 
     async def _apply_worker_settings_locked(self, worker: WorkerLike) -> None:
@@ -865,6 +884,7 @@ class VoiceService:
                 turn.mark_interrupted("session_stopped")
         self._active_turn_id = None
         session_id, self._session_id = self._session_id, None
+        self._transcribing_id = self._discard_transcript = None
         self._session_started_at = None
         if session_id is not None:
             try:
@@ -886,6 +906,51 @@ class VoiceService:
         if self._session_active:
             return await self.stop_session(reason="user")
         return await self.start_session(conversation_id=conversation_id, activation="push_to_talk", ptt_active=True)
+
+    async def test_microphone(self) -> dict[str, Any]:
+        await self.ensure_loaded()
+        async with self._lock:
+            if not self.microphone_allowed or self.power_suspended:
+                raise SoraError("MICROPHONE_DISABLED", "Enable the microphone and wake SORA before testing.", status_code=409)
+            if self._session_active:
+                raise SoraError("VOICE_SESSION_ACTIVE", "Stop the conversation microphone before testing.", status_code=409)
+            worker = await self._ensure_worker_locked()
+            try:
+                await worker.request(CMD_SESSION_START, {"microphone_test": True})
+                await asyncio.sleep(5)
+                result = await worker.request(CMD_METRICS_SNAPSHOT, {})
+                return result["microphone_test"]
+            except (VoiceWorkerError, KeyError) as error:
+                raise SoraError("VOICE_MIC_TEST_FAILED", f"The microphone test failed: {error}", status_code=503) from error
+            finally:
+                try:
+                    await worker.request(CMD_SESSION_STOP, {})
+                except VoiceWorkerError:
+                    logger.warning("Could not confirm that the microphone test stopped")
+
+    async def finish_capture(self, session_id: str) -> VoiceStatusOut:
+        async with self._lock:
+            if self._session_active and self._session_id == session_id and self._derive_state() in ("listening", "interrupted"):
+                try:
+                    result = await self.worker_request(CMD_CAPTURE_FINISH, {})
+                except VoiceWorkerError as error:
+                    raise SoraError(error.code, error.message, status_code=503) from error
+                if result.get("result") == "stopped":
+                    await self._stop_session_locked(reason="user", presence_settle=True)
+                elif result.get("result") == "submitted":
+                    self._worker_state = "transcribing"
+                    self._ui_interrupted = False
+            return await self.snapshot()
+
+    async def cancel_processing(self, session_id: str) -> bool:
+        if not self._session_active or session_id != self._session_id:
+            return False
+        if self._worker_state == "transcribing" and self._transcribing_id is not None:
+            self._discard_transcript = self._transcribing_id
+            return True
+        if self._active_turn_id and self._turns_service is not None:
+            return await self._turns_service.request_cancel(self._active_turn_id)
+        return False
 
     async def interrupt_speech(self, *, reason: str = "user_stop") -> dict[str, Any]:
         """Stop current speech immediately. Running tasks keep running."""
@@ -1180,6 +1245,9 @@ class VoiceService:
         previous = str(data.get("previous") or self._worker_state)
         detail = data.get("detail") if isinstance(data.get("detail"), dict) else {}
         self._worker_state = worker_state
+        if worker_state == "transcribing":
+            self._transcribing_id = detail.get("utterance_id")
+            self._discard_transcript = None
         await self._publish("voice.state_changed", {"state": worker_state, "previous": previous, "detail": detail})
         if worker_state == "listening" and self._session_active and self._active_turn_id is None:
             await self._presence_listening({"reason": "listening"})
@@ -1215,6 +1283,10 @@ class VoiceService:
     async def _on_transcript_final(self, data: dict[str, Any]) -> None:
         text = " ".join(str(data.get("text") or "").split())
         utterance_id = str(data.get("utterance_id") or new_id("utt"))
+        if utterance_id == self._discard_transcript:
+            self._discard_transcript = None
+            self._partial_text = ""
+            return
         self._partial_text = ""
         self._ui_interrupted = False
         transcript = VoiceTranscriptOut(
@@ -1225,7 +1297,7 @@ class VoiceService:
             speech_ms=data.get("speech_ms") if isinstance(data.get("speech_ms"), int) else None,
         )
         self._last_transcript = transcript
-        if not text:
+        if not text or (text.startswith("[") and text.endswith("]")):
             return
         await self._submit_transcript_turn(text, utterance_id, data)
 
@@ -1236,6 +1308,9 @@ class VoiceService:
         # conversation is never mistaken for an earlier session's redelivery.
         utterance_key = f"{self._session_id or 'inactive'}:{utterance_id}"
         async with self._transcript_lock:
+            live_turn = self._turns.get(self._active_turn_id) if self._active_turn_id else None
+            if live_turn is not None and not live_turn.finished and not live_turn.interrupted:
+                return
             if utterance_key in self._processed_set:
                 return
             if len(text) > self.settings.max_user_message_chars:

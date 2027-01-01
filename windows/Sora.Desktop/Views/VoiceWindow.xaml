@@ -45,6 +45,7 @@
                         </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                             <Button x:Name="SaveDevicesButton" Content="Save device selection" Click="SaveDevices_Click" Padding="10,4"/>
+                            <Button Content="Test microphone" Click="TestMicrophone_Click" Padding="10,4" Margin="6,0,0,0"/>
                             <TextBlock x:Name="DeviceNote" VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                     </StackPanel>
@@ -75,6 +76,7 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <Label Content="_Echo mode" Target="{Binding ElementName=EchoMode}"/>
                         <ComboBox x:Name="EchoMode" Grid.Column="1" Width="190" HorizontalAlignment="Left"
@@ -90,8 +92,21 @@
                             <TextBlock Text="Output volume" VerticalAlignment="Center" Margin="16,0,8,0"/>
                             <TextBox x:Name="Volume" Width="60" AutomationProperties.Name="Output volume" ToolTip="0.0 to 1.5"/>
                         </StackPanel>
-                        <Button x:Name="SaveBehaviourButton" Grid.Row="4" Grid.Column="1" HorizontalAlignment="Left"
-                                Content="Save behaviour" Click="SaveBehaviour_Click" Padding="10,4" Margin="0,8,0,0"/>
+                        <StackPanel Grid.Row="4" Grid.Column="1" Margin="0,8,0,0">
+                            <CheckBox x:Name="NoiseSuppression" Content="Suppress background noise"/>
+                            <WrapPanel Margin="0,8,0,0">
+                                <TextBlock Text="Speech threshold" Margin="0,0,6,0"/>
+                                <TextBox x:Name="SpeechThreshold" Width="45" AutomationProperties.Name="Speech threshold"/>
+                                <TextBlock Text="Pause (ms)" Margin="12,0,6,0"/>
+                                <TextBox x:Name="PauseTolerance" Width="50" AutomationProperties.Name="Speech pause tolerance"/>
+                                <TextBlock Text="Interruption sensitivity" Margin="12,0,6,0"/>
+                                <TextBox x:Name="InterruptionSensitivity" Width="45" AutomationProperties.Name="Interruption sensitivity"/>
+                            </WrapPanel>
+                        </StackPanel>
+                        <StackPanel Grid.Row="5" Grid.Column="1" Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button x:Name="SaveBehaviourButton" Content="Save behaviour" Click="SaveBehaviour_Click" Padding="10,4"/>
+                            <Button Content="Restore voice defaults" Click="ResetBehaviour_Click" Padding="10,4" Margin="6,0,0,0"/>
+                        </StackPanel>
                     </Grid>
                 </GroupBox>
 

@@ -8,6 +8,7 @@ validated deterministically before a plan is persisted.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -22,6 +23,43 @@ from sora.inference.base import ChatMessage
 from sora.persistence.tasks import StepCreate
 from sora.schemas import TaskBudgets
 
+# Labels and observable executable identities for the fixed launch skill.
+DESKTOP_APPS = {
+    "vscode": ("VS Code", "Code.exe", "visual studio code", "vs code", "vscode"),
+    "taskmanager": ("Task Manager", "Taskmgr.exe", "task manager", "taskmgr"),
+    "chrome": ("Chrome", "chrome.exe", "google chrome", "chrome"),
+    "edge": ("Microsoft Edge", "msedge.exe", "microsoft edge", "edge"),
+    "explorer": ("File Explorer", "explorer.exe", "file explorer", "windows explorer", "explorer"),
+    "settings": ("Windows Settings", "SystemSettings.exe", "windows settings", "settings"),
+    "browser": ("default browser", None, "default browser", "browser"),
+    "claude": ("Claude", "Claude.exe", "claude desktop", "claude"),
+    "steam": ("Steam", "steam.exe", "steam"),
+    "calculator": ("Calculator", "CalculatorApp.exe", "calculator", "calc"),
+    "notepad": ("Notepad", "notepad.exe", "notepad"),
+    "terminal": ("Windows Terminal", "WindowsTerminal.exe", "windows terminal", "terminal"),
+    "powershell": ("PowerShell", "powershell.exe", "windows powershell", "powershell"),
+}
+
+
+def desktop_app_id(name: str) -> str | None:
+    return next((app_id for app_id, (_, _, *aliases) in DESKTOP_APPS.items() if name in aliases), None)
+
+
+def explicit_app_launch(text: str) -> str | None:
+    match = re.fullmatch(
+        r"(?:please )?(?:open|launch|start) (?:the )?(.+?)(?: please)?",
+        " ".join(text.casefold().strip(" .!?").split()),
+    )
+    return desktop_app_id(match[1]) if match else None
+
+
+def explicit_window_action(text: str) -> tuple[str, str] | None:
+    match = re.fullmatch(
+        r"(?:please )?(minimize|maximize|switch to) (?:the )?(.+?)(?: please)?",
+        " ".join(text.casefold().strip(" .!?").split()),
+    )
+    return (match[1], match[2]) if match else None
+
 OutcomeKind = Literal[
     "path_exists",
     "path_missing",
@@ -32,6 +70,7 @@ OutcomeKind = Literal[
     "process_running",
     "process_stopped",
     "terminal_exit_code",
+    "python_exit",
     "clipboard_observed",
     "clipboard_matches",
     "screenshot_captured",
@@ -51,7 +90,7 @@ RULES
 - "arguments" must always be present. It must contain every "required" property from the skill's input_schema, spelled exactly as in the schema, and must NOT contain any property that is not in the schema. Omit optional properties unless they are needed.
 - "expected_outcome" is an object, never a string. Filesystem outcomes use "path"; "file_contains" and "clipboard_matches" use exact "text". Process outcomes use "process_name" and optionally "process_id". "terminal_exit_code" uses "terminal_probe" and "return_code"; screenshot outcomes need only "type". Observation-only outcomes need only "type". SORA verifies outcomes against fresh observations after the step runs.
 - For a filesystem step, repeat the same relative path in both objects. Example directory creation: "skill":"fs.create_directory", "arguments":{{"path":"example-folder"}}, "expected_outcome":{{"type":"path_exists","path":"example-folder"}}. "directory_listed" also requires the path.
-- For an allowlisted editor launch, use "skill":"windows.launch_app", "arguments":{{"app_id":"vscode","workspace_path":"example-folder"}}, "expected_outcome":{{"type":"process_running","process_name":"Code.exe"}}. The application is selected by the required "app_id", never "app" or "name".
+- For opening an installed application or system utility, use "skill":"windows.launch_app" with a canonical required "app_id": Task Manager or taskmgr is "taskmanager"; Explorer is "explorer"; VS Code is "vscode"; Calculator is "calculator"; Notepad is "notepad"; Settings is "settings"; browser is "browser", Chrome is "chrome", Edge is "edge", Claude is "claude", PowerShell is "powershell", Windows Terminal is "terminal". Open these through the dedicated launch tool instead of generating terminal commands. If the app is not in the allowlist, ask for the exact app name rather than inventing an executable.
 - For a Node script start, use "skill":"windows.start_process", "arguments":{{"runtime":"node","workspace_path":"example-folder/server.js"}}, "expected_outcome":{{"type":"process_running","process_name":"node.exe"}}. Include the required "runtime" even when the extension identifies it. Do not copy example paths unless the objective names them.
 - Paths are relative to the SORA workspace. Never use absolute paths, drive letters, UNC paths, "..", wildcards or hidden ".sora" paths.
 - Break the objective into the smallest useful steps. Use "depends_on" with the keys of prerequisite steps when order matters. The graph must be acyclic.
@@ -345,6 +384,28 @@ class Planner:
         memory_context: str | None = None,
         before_request: Callable[[], Awaitable[None]] | None = None,
     ) -> PlanDraft:
+        app_id = explicit_app_launch(objective)
+        if app_id is not None and registry.get("windows.launch_app") is not None:
+            label, executable, *_ = DESKTOP_APPS[app_id]
+            outcome = {"type": "process_running", "process_name": executable} if executable else {
+                "type": "foreground_window_observed",
+            }
+            return PlanDraft(steps=[PlanStepDraft(
+                key="launch", title=f"Open {label}", skill="windows.launch_app",
+                arguments={"app_id": app_id}, expected_outcome=outcome,
+            )])
+        window = explicit_window_action(objective)
+        if window and registry.get("windows.show_window") is not None:
+            operation, name = window
+            window_app = desktop_app_id(name)
+            executable = DESKTOP_APPS[window_app][1] if window_app else None
+            if executable is None:
+                return PlanDraft(clarification_question="Which installed application window do you mean?")
+            return PlanDraft(steps=[PlanStepDraft(
+                key="window", title=objective, skill="windows.show_window",
+                arguments={"process_name": executable, "operation": operation},
+                expected_outcome={"type": "process_running", "process_name": executable},
+            )])
         messages = build_plan_messages(
             objective=objective,
             registry=registry,

@@ -45,7 +45,7 @@ async def test_registry_persists_manifests_and_exposes_safe_api(tmp_path: Path) 
     try:
         registry = SkillRegistry(db)
         await registry.register_builtins()
-        assert len(registry.list_registered()) == 15
+        assert len(registry.list_registered()) == 16
         stored = await registry.list_from_db()
         slugs = {row["slug"] for row in stored}
         assert {
@@ -59,6 +59,7 @@ async def test_registry_persists_manifests_and_exposes_safe_api(tmp_path: Path) 
             "windows.observe_foreground",
             "windows.list_processes",
             "windows.launch_app",
+            "windows.show_window",
             "windows.run_command",
             "windows.read_clipboard",
             "windows.write_clipboard",

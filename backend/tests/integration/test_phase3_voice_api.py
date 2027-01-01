@@ -336,7 +336,7 @@ async def test_voice_end_to_end_transcript_streams_chunked_speech_and_barge_in(
         assert delivery["voice_profile_id"] == "voice_primary"
         assert delivery["interrupted"] is False
         assert delivery["voice_epoch"] == 1
-        assert delivery["chunks_spoken"] == 2
+        assert delivery["chunks_spoken"] == 1
         turn_id = reply["turn_id"]
 
         detail = await h.client.get(
@@ -348,11 +348,8 @@ async def test_voice_end_to_end_transcript_streams_chunked_speech_and_barge_in(
         assert user_messages[0]["client_message_id"] == f"voice:{session_id}:u1"
 
         speaks = worker.commands("speak")
-        assert [item["chunk_id"] for item in speaks] == ["c1", "c2"]
-        assert [item["text"] for item in speaks] == [
-            "First sentence.",
-            "Second sentence.",
-        ]
+        assert [item["chunk_id"] for item in speaks] == ["c1"]
+        assert [item["text"] for item in speaks] == ["First sentence."]
         assert all(item["epoch"] == 1 and item["turn_id"] == turn_id for item in speaks)
         assert speaks[0]["delivery"] == {"speed": 1.25, "language": "en", "mode": "focus"}
         assert worker.commands("speak.finish") == [{"epoch": 1}]

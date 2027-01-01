@@ -631,6 +631,7 @@ class Orchestrator:
         mode: str | None,
         budgets: TaskBudgets | None = None,
         workflow_ref: str | None = None,
+        proposal: PlanProposal | None = None,
     ) -> TaskOut:
         task = await self.tasks.create_task(
             conversation_id=conversation_id,
@@ -660,6 +661,9 @@ class Orchestrator:
                 "budgets": task.budgets.model_dump(mode="json"),
             },
         )
+        if proposal is not None:
+            await self._persist_plan(task, proposal, supersedes_plan_id=None)
+            return await self.get_task(task.id)
         return task
 
     async def get_task(self, task_id: str) -> TaskOut:
@@ -2482,6 +2486,7 @@ class Orchestrator:
         decision: str,
         decided_by: str = "local-user",
         channel: str = "ui",
+        resume_in_turn: bool = False,
     ) -> ApprovalDecisionOut:
         if decision not in ("approved", "rejected"):
             raise SoraError(
@@ -2493,10 +2498,13 @@ class Orchestrator:
         if approval is None:
             raise NotFoundError("Approval not found.")
         async with self._control_lock(approval.task_id):
-            return await self._decide_approval(approval_id, decision, decided_by, channel)
+            return await self._decide_approval(
+                approval_id, decision, decided_by, channel, resume_in_turn=resume_in_turn
+            )
 
     async def _decide_approval(
         self, approval_id: str, decision: str, decided_by: str, channel: str,
+        *, resume_in_turn: bool = False,
     ) -> ApprovalDecisionOut:
         approval = await self.tasks.get_approval(approval_id)
         if approval is None:
@@ -2532,6 +2540,10 @@ class Orchestrator:
                 "The requested action changed after approval was requested. The approval was rejected and nothing was executed.",
                 status_code=409,
                 details={"approval_id": approval.id, "task_id": task.id},
+            )
+        if channel in ("voice", "text") and decision == "approved" and approval.risk != "R2":
+            raise SoraError(
+                "APPROVAL_UI_REQUIRED", "Review and approve this action in SORA.", status_code=409
             )
         updated = await self.tasks.update_approval(
             approval.id,
@@ -2572,7 +2584,8 @@ class Orchestrator:
                 failure_class="permission",
             )
             refreshed_task = await self.get_task(task.id)
-            await self._report_background(refreshed_task)
+            if not resume_in_turn:
+                await self._report_background(refreshed_task)
             return ApprovalDecisionOut(approval=updated, task=refreshed_task)
 
         await self.audit.append(
@@ -2610,7 +2623,8 @@ class Orchestrator:
             conversation_id=task.conversation_id,
             turn_id=task.turn_id,
         )
-        self.submit_background(task.id)
+        if not resume_in_turn:
+            self.submit_background(task.id)
         refreshed_task = await self.get_task(task.id)
         return ApprovalDecisionOut(approval=updated, task=refreshed_task)
 
@@ -3005,22 +3019,24 @@ class Orchestrator:
             turn_id=task.turn_id,
         )
 
-    async def show_approval_presence(self, task_id: str) -> None:
-        task = await self.get_task(task_id)
-        plan = await self.tasks.get_active_plan(task_id)
+    async def pending_step_approval(self, task: TaskOut) -> ApprovalOut | None:
+        plan = await self.tasks.get_active_plan(task.id)
         awaiting = next(
             (step for step in (plan.steps if plan else []) if step.status == "awaiting_approval"),
             None,
         )
-        approval: ApprovalOut | None = None
         if awaiting is not None:
             current_hash = action_hash_for_step(awaiting)
             for candidate in await self.tasks.list_approvals(step_id=awaiting.id, limit=20):
                 if candidate.status == "pending" and hmac.compare_digest(
                     candidate.action_hash, current_hash
                 ):
-                    approval = candidate
-                    break
+                    return candidate
+        return None
+
+    async def show_approval_presence(self, task_id: str) -> None:
+        task = await self.get_task(task_id)
+        approval = await self.pending_step_approval(task)
         await self._publish_task_presence("approval_required", task, approval=approval)
 
     async def build_summary(self, task: TaskOut) -> str:
@@ -3040,7 +3056,7 @@ class Orchestrator:
                     lines.append(f"- {step.title} [{step.skill_slug}] - {outcome}: {path}".rstrip())
             lines.append("")
             lines.append(
-                "Every step was checked against a fresh filesystem observation. "
+                "Every step was checked against a fresh observation. "
                 f"Tool calls used: {task.tool_calls_used} of {task.budgets.max_tool_calls}."
             )
         elif task.status == "awaiting_approval":
@@ -3099,4 +3115,14 @@ class Orchestrator:
             )
         else:
             lines.append(f"Task status: {task.status} - {task.objective}")
+        for step in steps:
+            if step.skill_slug != "editor.run_python":
+                continue
+            verification = await self.tasks.get_latest_verification(step.id)
+            if verification:
+                observation = json.loads(verification["evidence_json"]).get("observation") or {}
+                for key, label in (("stdout", "Program output"), ("stderr", "Program errors")):
+                    output = observation.get(key)
+                    if isinstance(output, str) and output.strip():
+                        lines.extend(["", f"{label}:", *("    " + line for line in output.rstrip().splitlines())])
         return "\n".join(lines).strip()

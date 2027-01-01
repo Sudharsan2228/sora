@@ -43,6 +43,36 @@ def test_allowlisted_launcher_never_invokes_a_shell(tmp_path: Path) -> None:
     assert calls[0][1]["shell"] is False
 
 
+def test_task_manager_is_allowlisted_without_a_shell(tmp_path: Path) -> None:
+    taskmgr = tmp_path / "System32" / "Taskmgr.exe"
+    taskmgr.parent.mkdir(parents=True)
+    taskmgr.write_bytes(b"test")
+    calls: list[list[str]] = []
+
+    def fake_popen(command: list[str], **kwargs: object) -> SimpleNamespace:
+        calls.append(command)
+        return SimpleNamespace(pid=4321)
+
+    launcher = WindowsApplicationLauncher(system_root=tmp_path, popen=fake_popen)
+    result = launcher.launch("taskmanager")
+    assert result.process_name == "Taskmgr.exe"
+    assert calls == [[str(taskmgr)]]
+
+
+def test_settings_and_browser_use_native_protocols(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def fake_popen(command: list[str], **kwargs: object) -> SimpleNamespace:
+        calls.append(command)
+        return SimpleNamespace(pid=4322)
+
+    launcher = WindowsApplicationLauncher(system_root=tmp_path, popen=fake_popen)
+    launcher.launch("settings")
+    launcher.launch("browser")
+    assert calls[0][0:2] == ["explorer.exe", "ms-settings:"]
+    assert calls[1][0:2] == ["explorer.exe", "https://www.google.com"]
+
+
 def test_terminal_adapter_uses_only_fixed_probe_argv(tmp_path: Path, monkeypatch) -> None:
     working_directory = tmp_path / "workspace"
     working_directory.mkdir()

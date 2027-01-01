@@ -29,6 +29,7 @@ READY_LINE = re.compile(r"SORA_VOICE_LISTENING\s+host=(\S+)\s+port=(\d+)")
 CMD_HELLO = "hello"
 CMD_SESSION_START = "session.start"
 CMD_SESSION_STOP = "session.stop"
+CMD_CAPTURE_FINISH = "capture.finish"
 CMD_SPEAK = "speak"
 CMD_SPEAK_FINISH = "speak.finish"
 CMD_SPEECH_CANCEL = "speech.cancel"

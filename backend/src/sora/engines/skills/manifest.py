@@ -18,6 +18,7 @@ OutcomeType = Literal[
     "process_running",
     "process_stopped",
     "terminal_exit_code",
+    "python_exit",
     "clipboard_observed",
     "clipboard_matches",
     "screenshot_captured",
@@ -93,13 +94,15 @@ class ExpectedOutcome(BaseModel):
             self.return_code is None or self.terminal_probe is None
         ):
             raise ValueError("terminal_exit_code requires a return_code and terminal_probe.")
+        if self.type == "python_exit" and self.return_code is None:
+            raise ValueError("python_exit requires a return_code.")
         if self.type not in {"file_contains", "clipboard_matches"} and self.text is not None:
             raise ValueError(f"{self.type} does not accept text.")
         if self.type not in {"process_running", "process_stopped"} and self.process_name is not None:
             raise ValueError(f"{self.type} does not accept process_name.")
         if self.type not in {"process_running", "process_stopped"} and self.process_id is not None:
             raise ValueError(f"{self.type} does not accept process_id.")
-        if self.type != "terminal_exit_code" and self.return_code is not None:
+        if self.type not in ("terminal_exit_code", "python_exit") and self.return_code is not None:
             raise ValueError(f"{self.type} does not accept return_code.")
         if self.type != "terminal_exit_code" and self.terminal_probe is not None:
             raise ValueError(f"{self.type} does not accept terminal_probe.")

@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
+
+import pytest
 
 from fixtures.fake_ollama import FakeOllama, json_action
 from helpers import AUTH, plan, plan_step, run_app, task_decision
 from sora.engines.perception.windows import WindowsProcessObserver
+from voice_fakes import FakeWorkerFactory
 
 
 class FakeProcessApi:
@@ -14,6 +18,65 @@ class FakeProcessApi:
             {"process_id": 5150, "process_name": "Code.exe"},
             {"process_id": 8181, "process_name": "node.exe"},
         ]
+
+
+@pytest.mark.parametrize("reply", ["Yes", "No", "expired", "changed", "ambiguous"])
+async def test_voice_decision_resolves_only_the_presented_action(make_settings, fake_ollama, reply):
+    objective = "Open VS Code on the project folder"
+    fake_ollama.queue(
+        json_action(task_decision(objective, "focus")),
+        json_action(plan(plan_step(
+            "open_project", "windows.launch_app", {"app_id": "vscode", "workspace_path": "project"},
+            {"type": "process_running", "process_name": "Code.exe"}, title="Open VS Code on project",
+        ))),
+    )
+    async with run_app(make_settings()) as h:
+        (h.settings.workspace_path / "project").mkdir()
+        services = h.app.state.services
+        services.perception.processes = WindowsProcessObserver(FakeProcessApi())
+        factory = FakeWorkerFactory()
+        services.voice._worker_factory = factory
+        launches = []
+
+        async def launch(args, _ctx):
+            launches.append(args)
+            return {"app_id": "vscode", "process_id": 5150, "process_name": "Code.exe"}
+
+        await services.skills.register(services.skills.require("windows.launch_app").manifest, launch)
+        conversation_id = (await h.create_conversation())["id"]
+        accepted = await h.post_message(conversation_id, objective)
+        detail = await h.wait_for_turn(conversation_id, accepted["turn_id"])
+        offer = detail["messages"][-1]
+        approval_id = offer["delivery"]["approval_id"]
+        approval = await services.tasks.get_approval(approval_id)
+        assert approval is not None and approval.status == "pending"
+        assert "Open VS Code" in offer["content"]
+        if reply == "expired":
+            await services.tasks.update_approval(approval_id, {"expires_at": "2001-01-01T00:00:00Z"})
+        if reply == "changed":
+            await services.db.execute(
+                "UPDATE steps SET arguments_json = ? WHERE id = ?",
+                (json.dumps({"app_id": "explorer", "workspace_path": "project"}), approval.step_id),
+            )
+        auth = await h.client.put("/api/v1/voice/microphone", headers=AUTH, json={"allowed": True})
+        assert auth.status_code == 200
+        start = await h.client.post(
+            "/api/v1/voice/session/start", headers=AUTH, json={"conversation_id": conversation_id},
+        )
+        assert start.status_code == 200, start.text
+        utterance = "Yes, or maybe no" if reply == "ambiguous" else "No" if reply == "No" else "Yes"
+        worker = factory.workers[0]
+        await worker.emit("transcript.final", {"utterance_id": "utt_1", "text": utterance, "speech_ms": 600})
+        turn_id = (await services.repository.list_context_messages(conversation_id, 10))[-1].turn_id
+        detail = await h.wait_for_turn(conversation_id, turn_id)
+        assert len(launches) == (1 if reply == "Yes" else 0), detail
+        if reply == "Yes":
+            assert detail["messages"][-1]["delivery"]["task_status"] == "completed"
+            for utterance_id in ("utt_1", "utt_2"):
+                await worker.emit("transcript.final", {"utterance_id": utterance_id, "text": "Yes", "speech_ms": 600})
+            followup = (await services.repository.list_context_messages(conversation_id, 10))[-1]
+            detail = await h.wait_for_turn(conversation_id, followup.turn_id)
+            assert len(launches) == 1 and "no pending action" in detail["messages"][-1]["content"]
 
 
 async def _wait_for_status(h: Any, task_id: str, expected: str) -> dict[str, Any]:

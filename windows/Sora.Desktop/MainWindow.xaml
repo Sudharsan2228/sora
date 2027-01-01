@@ -27,6 +27,7 @@
                 Listening="{StaticResource VoiceCapsuleTemplate}"
                 Transcribing="{StaticResource VoiceCapsuleTemplate}"
                 Thinking="{StaticResource ThinkingTemplate}"
+                Activating="{StaticResource ActivatingTemplate}"
                 Speaking="{StaticResource SpeakingTemplate}"
                 Executing="{StaticResource ExecutingTemplate}"
                 Planning="{StaticResource PlanningTemplate}"
@@ -40,7 +41,8 @@
                 Error="{StaticResource ErrorTemplate}"
                 Offline="{StaticResource OfflineTemplate}"/>
     </Window.Resources>
-    <Grid x:Name="IslandRoot" Background="{x:Null}">
+    <Grid x:Name="IslandRoot" Background="Transparent"
+          MouseLeftButtonUp="Island_MouseLeftButtonUp">
         <local:SculptedSurface x:Name="IslandSurface" Kind="Compact"/>
         <ContentPresenter x:Name="IslandContent"
                           Content="{Binding}"

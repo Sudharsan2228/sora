@@ -5,8 +5,8 @@ namespace Sora.Desktop;
 
 public static class IslandMetrics
 {
-    public static readonly Size Idle = new(120, 26);
-    public static readonly Size Hover = new(200, 36);
+    public static readonly Size Idle = new(120, 14);
+    public static readonly Size Hover = new(120, 14);
     public static readonly Size Listening = new(320, 70);
     public static readonly Size Transcribing = new(320, 70);
     public static readonly Size Thinking = new(300, 56);
@@ -17,7 +17,7 @@ public static class IslandMetrics
     public static readonly Size Verifying = new(300, 76);
     public static readonly Size Completed = new(290, 90);
     public static readonly Size Interrupted = new(320, 68);
-    public static readonly Size Muted = new(300, 64);
+    public static readonly Size Muted = new(120, 14);
     public static readonly Size Notification = new(280, 64);
     public static readonly Size Conversation = new(360, 200);
     public static readonly Size ConversationActive = new(360, 244);
@@ -26,7 +26,7 @@ public static class IslandMetrics
     public static readonly Size Error = new(300, 76);
     public static readonly Size Offline = new(230, 44);
 
-    public const double CompactCornerRadius = 18;
+    public const double CompactCornerRadius = 7;
     public const double ExpandedCornerRadius = 26;
     public const double HoverDurationMs = 200;
     public const double ExpansionDurationMs = 220;
@@ -44,6 +44,7 @@ public static class IslandMetrics
             IslandState.Listening => Listening,
             IslandState.Transcribing => Transcribing,
             IslandState.Thinking => Thinking,
+            IslandState.Activating => Thinking,
             IslandState.Speaking => Speaking,
             IslandState.Executing => Executing,
             IslandState.Planning => Planning,

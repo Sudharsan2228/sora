@@ -28,6 +28,7 @@ MAX_MESSAGE_BYTES = 1_000_000
 CMD_HELLO = "hello"
 CMD_SESSION_START = "session.start"
 CMD_SESSION_STOP = "session.stop"
+CMD_CAPTURE_FINISH = "capture.finish"
 CMD_SPEAK = "speak"
 CMD_SPEAK_FINISH = "speak.finish"
 CMD_SPEECH_CANCEL = "speech.cancel"
@@ -56,6 +57,7 @@ COMMANDS = frozenset(
     {
         CMD_SESSION_START,
         CMD_SESSION_STOP,
+        CMD_CAPTURE_FINISH,
         CMD_SPEAK,
         CMD_SPEAK_FINISH,
         CMD_SPEECH_CANCEL,

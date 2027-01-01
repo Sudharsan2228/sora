@@ -1,0 +1,19 @@
+{
+  "name": "sora-editor",
+  "displayName": "SORA Editor",
+  "description": "Local, verified editor operations for SORA.",
+  "publisher": "sora-local",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.90.0" },
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "files": ["extension.js", "README.md"],
+  "extensionKind": ["ui"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Local drafts are available in Restricted Mode. Running a document in an untrusted workspace is blocked."
+    }
+  }
+}

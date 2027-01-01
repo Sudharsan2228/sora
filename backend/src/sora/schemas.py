@@ -326,8 +326,11 @@ class VoiceSettingsOut(BaseModel):
     wake_word_enabled: bool = False
     push_to_talk_enabled: bool = True
     partial_transcripts: bool = True
-    endpoint_silence_ms: int = 500
-    vad_threshold: float = 0.5
+    endpoint_silence_ms: int = 1000
+    vad_threshold: float = 0.65
+    noise_suppression: bool = True
+    interruption_sensitivity: float = 0.65
+    pause_tolerance_ms: int = 1000
     language: str = "en"
     speed: float = 1.0
 

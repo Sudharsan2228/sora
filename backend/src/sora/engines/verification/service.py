@@ -104,6 +104,13 @@ class VerificationService:
             return VerificationResult(
                 "verified" if running is want_running else "failed", evidence
             )
+        if expected.type == "python_exit":
+            code = payload.get("return_code")
+            checks.append("observed exit status for the reviewed Python process")
+            if type(code) is not int:
+                return VerificationResult("uncertain", evidence)
+            return VerificationResult("verified" if code == expected.return_code else "failed", evidence)
+
         if expected.type == "terminal_exit_code":
             checks.append("fresh read-only terminal probe returned expected code")
             matched = (

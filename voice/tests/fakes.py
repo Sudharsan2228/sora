@@ -246,7 +246,17 @@ class Harness:
         self.transcriber = FakeTranscriber()
         self.synthesizer = FakeSynthesizer()
         self.output = FakeOutput()
-        values: dict[str, Any] = {"partial_transcripts": False}
+        values: dict[str, Any] = {
+            "partial_transcripts": False,
+            "vad_threshold": 0.5,
+            "neg_threshold": 0.35,
+            "min_speech_ms": 250,
+            "confirm_ms": 160,
+            "endpoint_silence_ms": 500,
+            "pause_tolerance_ms": 500,
+            "noise_suppression": False,
+            "interruption_sensitivity": 0.65,
+        }
         values.update(config_overrides)
         config = WorkerConfig(**values)
         self.service = VoiceService(

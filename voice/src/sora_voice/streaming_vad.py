@@ -243,6 +243,35 @@ class Endpointer:
         return UtteranceReady(audio=audio, speech_ms=ms)
 
 
+class AdaptiveNoiseGate:
+    """Track the environmental noise floor and suppress continuous low-level noise.
+
+    The floor adapts only from low-confidence audio. Speech frames are never used
+    to raise the floor, and suppression is bounded so quiet speech is preserved.
+    """
+
+    def __init__(self, floor_alpha: float = 0.02, max_suppress_db: float = 18.0) -> None:
+        self.floor_alpha = float(floor_alpha)
+        self.max_suppress_db = float(max_suppress_db)
+        self.noise_rms = 0.018
+
+    def process(self, frame: np.ndarray, *, speech_probability: float = 0.0) -> np.ndarray:
+        samples = np.asarray(frame, dtype=np.float32).reshape(-1)
+        if samples.size == 0:
+            return samples
+        rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+
+        if speech_probability >= 0.35 or rms >= 0.12:
+            return samples
+
+        # Learn from low-confidence audio without adapting to sudden peaks.
+        if rms < max(self.noise_rms * 2.0, 0.006):
+            self.noise_rms = (1.0 - self.floor_alpha) * self.noise_rms + self.floor_alpha * rms
+        ratio = rms / max(self.noise_rms, 1e-6)
+        strength = min(1.0, max(0.0, 2.5 - ratio))
+        return samples * (10.0 ** (-self.max_suppress_db * strength / 20.0))
+
+
 class FrameSlicer:
     """Slice arbitrary-length 16 kHz blocks into fixed frames (chunks kept in order)."""
 
