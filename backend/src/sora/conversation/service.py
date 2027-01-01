@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING, Any
 
 from sora.config import Settings
@@ -20,6 +23,7 @@ from sora.engines.cognitive.schemas import TurnDecision
 from sora.engines.cognitive.structured import StructuredGenerator
 from sora.engines.orchestration.orchestrator import Orchestrator
 from sora.inference.base import ModelProvider
+from sora.engines.memory import REMEMBER_REQUEST, MemoryStore, draft_memory
 from sora.persistence.conversations import ConversationRepository
 from sora.presence.service import PresenceService
 from sora.schemas import ConversationSummary, MessageOut, Mode
@@ -45,6 +49,7 @@ class TurnService:
         presence: PresenceService,
         orchestrator: Orchestrator,
         voice: "VoiceService | None" = None,
+        memory: MemoryStore | None = None,
     ) -> None:
         self.settings = settings
         self.repository = repository
@@ -55,7 +60,13 @@ class TurnService:
         self.presence = presence
         self.orchestrator = orchestrator
         self.voice = voice
+        self.memory = memory
         self._tasks: set[asyncio.Task[None]] = set()
+        self._turn_slots = asyncio.Semaphore(2)
+
+    @property
+    def active(self) -> bool:
+        return any(not task.done() for task in self._tasks)
 
     def attach_voice(self, voice: "VoiceService | None") -> None:
         self.voice = voice
@@ -97,11 +108,15 @@ class TurnService:
 
     def submit(self, conversation: ConversationSummary, user_message: MessageOut) -> None:
         task = asyncio.create_task(
-            self._run_turn(conversation, user_message),
+            self._run_queued_turn(conversation, user_message),
             name=f"sora-turn-{user_message.turn_id}",
         )
         self._tasks.add(task)
         task.add_done_callback(self._on_task_done)
+
+    async def _run_queued_turn(self, conversation: ConversationSummary, user_message: MessageOut) -> None:
+        async with self._turn_slots:
+            await self._run_turn(conversation, user_message)
 
     def _on_task_done(self, task: asyncio.Task[None]) -> None:
         self._tasks.discard(task)
@@ -132,6 +147,19 @@ class TurnService:
             "retryable": True,
         }
 
+    async def _memory_reply(
+        self, statement: str, conversation_id: str, source_id: str,
+    ) -> AsyncIterator[str]:
+        assert self.memory is not None
+        if len(statement) > 600 or not self.memory.safe_text(statement):
+            yield "I couldn't create a memory draft. Keep it short and leave out credentials or secrets."
+            return
+        draft = await draft_memory(self.structured, statement)
+        if await self.memory.propose(draft, statement=statement, conversation_id=conversation_id, source_id=source_id):
+            yield "I drafted a memory for this chat. Open Manage memory from the SORA tray to review and save it."
+        else:
+            yield "I couldn't create a memory draft from that wording. You can add it in Manage memory."
+
     async def _run_turn(self, conversation: ConversationSummary, user_message: MessageOut) -> None:
         conversation_id = conversation.id
         turn_id = user_message.turn_id
@@ -154,6 +182,10 @@ class TurnService:
             history = await self.repository.list_context_messages(
                 conversation_id, self.settings.context_max_messages
             )
+            # A newer message may have arrived while this turn waited for a slot.
+            # Never let that message become the objective of the older turn.
+            current = next((index for index, item in enumerate(history) if item.id == user_message.id), None)
+            history = history[:current + 1] if current is not None else [user_message]
 
             decision_messages = build_decision_messages(
                 history,
@@ -161,12 +193,16 @@ class TurnService:
                 max_messages=self.settings.decision_context_messages,
                 max_chars=min(self.settings.context_max_chars, 12_000),
             )
-            decision = await self.structured.generate(
-                decision_messages,
-                TurnDecision,
-                schema_name="turn_decision",
-                temperature=self.settings.decision_temperature,
-            )
+            remember = REMEMBER_REQUEST.fullmatch(user_message.content) if self.memory is not None else None
+            if remember is not None:
+                decision = TurnDecision(route="converse", mode="casual", confidence=1)
+            else:
+                decision = await self.structured.generate(
+                    decision_messages,
+                    TurnDecision,
+                    schema_name="turn_decision",
+                    temperature=self.settings.decision_temperature,
+                )
             effective_mode = self.personality.resolve_for_conversation(
                 conversation_id, decision.mode, mode_override
             )
@@ -247,17 +283,30 @@ class TurnService:
 
             if voice_turn is None:
                 await self.presence.turn_streaming(conversation_id=conversation_id, turn_id=turn_id)
+            memories = []
+            if self.memory is not None and remember is None:
+                try:
+                    memories = await self.memory.retrieve(user_message.content, conversation_id)
+                except Exception:
+                    logger.exception("Memory retrieval was unavailable")
+            memory_text = json.dumps(
+                [{"label": item.label, "value": item.value} for item in memories], ensure_ascii=False
+            ) if memories else None
             messages = build_converse_messages(
                 history,
                 mode=effective_mode,
                 personality=self.personality,
                 max_messages=self.settings.context_max_messages,
-                max_chars=self.settings.context_max_chars,
+                max_chars=self.settings.context_max_chars - len(memory_text or ""),
                 repetition=self.personality.repetition_directives(conversation_id),
+                memory_text=memory_text,
             )
-            async for delta in self.provider.stream_text(
-                messages, temperature=self.settings.converse_temperature
-            ):
+            stream = (
+                self._memory_reply(remember[1].strip(), conversation_id, user_message.id)
+                if remember is not None
+                else self.provider.stream_text(messages, temperature=self.settings.converse_temperature)
+            )
+            async for delta in stream:
                 if not delta:
                     continue
                 parts.append(delta)
@@ -289,6 +338,8 @@ class TurnService:
                 "voice_profile_id": None,
                 "spoken": False,
             }
+            if memories:
+                delivery["memory_sources"] = [item.reference() for item in memories]
             if voice_turn is not None:
                 delivery.update(voice_turn.delivery())
             message = await self.repository.add_assistant_message(

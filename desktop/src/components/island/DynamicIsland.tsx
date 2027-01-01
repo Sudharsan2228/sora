@@ -1,18 +1,12 @@
 import { AnimatePresence, MotionConfig, motion, useReducedMotion } from "framer-motion";
-import { forwardRef, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-
-import { startIslandDrag } from "../../lib/desktop";
+import { forwardRef, type ReactNode } from "react";
 import type { IslandPresentation } from "../../lib/island";
 import type { AgentState } from "../../lib/types";
 
 interface DynamicIslandProps {
   presentation: IslandPresentation;
   agentState: AgentState | null;
-  /**
-   * Stable key for the content family. `activated`, `thinking` and `speaking`
-   * share one key so the conversation panel (transcript + composer) is never
-   * remounted while a turn is in progress.
-   */
+  /** Stable key so a live conversation is not remounted during state changes. */
   contentKey: string;
   children: ReactNode;
 }
@@ -48,18 +42,6 @@ export const DynamicIsland = forwardRef<HTMLDivElement, DynamicIslandProps>(
        { opacity: 0 }
       : { opacity: 0, scale: 0.72, y: -10, filter: "blur(6px)" };
 
-    // Dragging the native window works from any header strip marked with
-    // `data-island-drag`, but never from buttons, text fields or transcript text.
-    const handleMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return;
-      const target = event.target as Element | null;
-      if (!target || typeof target.closest !== "function") return;
-      if (!target.closest("[data-island-drag]")) return;
-      if (target.closest("button, a, input, textarea, select, [data-no-drag]")) return;
-      event.preventDefault();
-      void startIslandDrag();
-    };
-
     return (
       <MotionConfig reducedMotion="user">
         <div
@@ -78,7 +60,6 @@ export const DynamicIsland = forwardRef<HTMLDivElement, DynamicIslandProps>(
                 data-presentation={presentation}
                 data-state={agentState ?? "boot"}
                 data-expanded={expanded ? "true" : "false"}
-                onMouseDown={handleMouseDown}
                 initial={enter}
                 animate={shown}
                 exit={leave}

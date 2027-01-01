@@ -1,9 +1,13 @@
+import { useEffect, useState } from "react";
+
+import type { SoraApi } from "../../lib/api";
 import type { TaskDetail, TaskStep, TaskStepStatus } from "../../lib/types";
 import { CheckIcon, CloseIcon, SparkIcon } from "../Icons";
 import { SoraMark } from "./SoraMark";
 
 interface TaskExecutionPanelProps {
   task: TaskDetail | null;
+  api?: SoraApi | null;
 }
 
 const STEP_LABEL: Record<TaskStepStatus, string> = {
@@ -63,7 +67,7 @@ function StepGlyph({ step, index }: { step: TaskStep; index: number }) {
  * core in `presence.detail.task`. It never invents steps: if the task engine
  * has not sent details yet it says so.
  */
-export function TaskExecutionPanel({ task }: TaskExecutionPanelProps) {
+export function TaskExecutionPanel({ task, api }: TaskExecutionPanelProps) {
   const progress = task ? resolveProgress(task) : null;
   const percent = progress && progress.total > 0 ?
      Math.round((progress.completed / progress.total) * 100)
@@ -102,6 +106,7 @@ export function TaskExecutionPanel({ task }: TaskExecutionPanelProps) {
             <span className="micro">Current task</span>
             <h2 data-testid="task-objective">{task.objective}</h2>
           </div>
+          {api && task.id && <ActiveTaskControls key={task.id} api={api} id={task.id} />}
 
           <div className="task-panel__skill">
             <span className="micro">Active skill</span>
@@ -156,5 +161,52 @@ export function TaskExecutionPanel({ task }: TaskExecutionPanelProps) {
         </div>
       )}
     </section>
+  );
+}
+
+function ActiveTaskControls({ api, id }: { api: SoraApi; id: string }) {
+  const [state, setState] = useState("running");
+  const [pending, setPending] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const finished = ["completed", "failed", "blocked", "cancelled"].includes(state);
+
+  useEffect(() => {
+    if (finished) return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void api.getTask(id).then((task) => { if (active) setState(task.status); }, () => {});
+    }, 2000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [api, id, finished]);
+
+  async function control(action: "pause" | "resume" | "cancel") {
+    setPending(true);
+    setFeedback("");
+    try {
+      const task = await api.controlTask(id, action);
+      setState(task.status);
+      if (action === "pause" && task.status !== "paused")
+        setFeedback("Pause requested. The current step will settle first.");
+    } catch (error) {
+      setFeedback(error instanceof Error ? error.message : "The task control failed.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <div className="local-library__actions" aria-label="Current task controls">
+      {!finished && <>
+        <button type="button" className="mode-chip" disabled={pending}
+          onClick={() => void control(state === "paused" ? "resume" : "pause")}>
+          {state === "paused" ? "Resume task" : "Pause task"}
+        </button>
+        <button type="button" className="mode-chip" disabled={pending}
+          onClick={() => void control("cancel")}>Cancel task</button>
+      </>}
+      {(feedback || state === "paused" || finished) && (
+        <span role="status">{state === "paused" || finished ? `Task ${state}` : feedback}</span>
+      )}
+    </div>
   );
 }

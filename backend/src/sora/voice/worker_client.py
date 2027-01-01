@@ -134,6 +134,7 @@ class VoiceWorkerClient:
         self._closing = False
         self.version: str | None = None
         self.capabilities: dict[str, Any] | None = None
+        self.exit_code: int | None = None
         self._stderr_tail: list[str] = []
 
     @property
@@ -142,7 +143,7 @@ class VoiceWorkerClient:
 
     @property
     def stderr_tail(self) -> str:
-        return " | ".join(self._stderr_tail[-6:])
+        return " | ".join(self._stderr_tail[-14:])
 
     # -- connection ----------------------------------------------------------
 
@@ -224,7 +225,11 @@ class VoiceWorkerClient:
                 if text:
                     self._stderr_tail.append(text)
                     del self._stderr_tail[:-20]
-                    logger.debug("voice worker stderr: %s", text)
+                    lowered = text.lower()
+                    if any(marker in lowered for marker in ("traceback", "error", "exception", "fatal", "abort", "critical")):
+                        logger.warning("voice worker stderr: %s", text)
+                    else:
+                        logger.debug("voice worker stderr: %s", text)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - diagnostics only
@@ -359,7 +364,32 @@ class VoiceWorkerClient:
             if was_connected:
                 disconnected = True
         if disconnected:
+            await self._collect_exit_details()
             await self._notify_disconnect()
+
+    async def _collect_exit_details(self, timeout: float = 2.0) -> None:
+        """Capture the worker exit code and let stderr drain after a disconnect.
+
+        The RPC socket can close a moment before the process object reports its
+        return code, so wait briefly and record it for crash diagnostics.
+        """
+        process = self._process
+        if process is None:
+            return
+        if process.returncode is None:
+            try:
+                await asyncio.wait_for(process.wait(), timeout=timeout)
+            except asyncio.TimeoutError:
+                return
+        self.exit_code = process.returncode
+        stderr_task = self._stderr_task
+        if stderr_task is not None and not stderr_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(stderr_task), timeout=0.5)
+            except asyncio.TimeoutError:
+                pass
+            except Exception:  # pragma: no cover - diagnostics only
+                pass
 
     async def _dispatch_event(self, event: str, payload: Any) -> None:
         callback = self.on_event

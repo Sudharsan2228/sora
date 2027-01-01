@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Request
+from pydantic import BaseModel, StrictBool
 
 from sora.api.deps import get_services, require_auth
 from sora.api.schemas import (
@@ -15,6 +16,22 @@ from sora.schemas import VoiceProfileOut, VoiceStatusOut
 from sora.voice.profiles import VoiceProfileError
 
 router = APIRouter(prefix="/voice", tags=["voice"], dependencies=[Depends(require_auth)])
+
+
+class MicrophonePreference(BaseModel):
+    allowed: StrictBool
+
+
+@router.get("/microphone", response_model=MicrophonePreference)
+async def microphone_preference(request: Request) -> MicrophonePreference:
+    voice = get_services(request).voice
+    return MicrophonePreference(allowed=voice.microphone_allowed)
+
+
+@router.put("/microphone", response_model=MicrophonePreference)
+async def set_microphone(request: Request, body: MicrophonePreference) -> MicrophonePreference:
+    await get_services(request).voice.set_microphone_allowed(body.allowed)
+    return body
 
 
 def _profile_error(error: VoiceProfileError) -> SoraError:

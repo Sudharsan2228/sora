@@ -20,6 +20,7 @@ export interface TurnError {
 }
 
 export interface Delivery {
+  memory_sources?: MemorySource[];
   mode?: Mode;
   route?: Route | null;
   objective?: string;
@@ -34,6 +35,53 @@ export interface Delivery {
   interrupted_reason?: string | null;
   voice_epoch?: number;
   chunks_spoken?: number;
+}
+
+export interface MemorySource {
+  id: string;
+  label: string;
+  kind: "preference" | "fact" | "episode";
+  source_id: string | null;
+}
+
+export interface MemoryItem extends MemorySource {
+  scope: string;
+  value: string;
+  sensitivity: "normal" | "private";
+  updated_at: string;
+}
+
+export interface MemoryDraft {
+  label: string;
+  value: string;
+  kind: "preference" | "fact";
+  conversation_id: string | null;
+  sensitivity: "normal" | "private";
+}
+
+export interface WorkflowVersion {
+  slug: string;
+  version: number;
+  draft: { name: string; plan: { steps: Array<Record<string, unknown>> } };
+  pin: Record<string, string>;
+  review_hash: string;
+  source_path: string;
+  status: "candidate" | "enabled" | "disabled";
+}
+
+export interface LocalTask {
+  id: string;
+  objective: string;
+  status: string;
+  error_message: string | null;
+}
+
+export interface SetupStatus {
+  ollama_reachable: boolean;
+  model_installed: boolean;
+  model: string;
+  voice_status: "disabled" | "missing_runtime" | "configured" | "connected";
+  voice_profile_active: boolean;
 }
 
 export interface Message {
@@ -190,6 +238,7 @@ export interface TaskStep {
 }
 
 export interface TaskDetail {
+  id?: string;
   objective: string;
   skill: string | null;
   steps: TaskStep[];
@@ -202,6 +251,9 @@ export interface ApprovalDetail {
   title: string;
   summary: string;
   risk: string | null;
+  capability?: string | null;
+  arguments?: Record<string, unknown>;
+  expiresAt?: string | null;
 }
 
 /** Public voice states reported by `GET /api/v1/voice/status`. */

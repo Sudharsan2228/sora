@@ -4,6 +4,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -42,6 +43,7 @@ class OllamaProvider(ModelProvider):
         think: bool = False,
         num_ctx: int | None = None,
         num_gpu: int | None = None,
+        exclusive: bool = False,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -52,6 +54,9 @@ class OllamaProvider(ModelProvider):
         self.think = think
         self.num_ctx = num_ctx
         self.num_gpu = num_gpu
+        self.exclusive = exclusive
+        self.inference_suspended = False
+        self.active_requests = 0
         timeout = httpx.Timeout(
             connect=connect_timeout,
             read=read_timeout,
@@ -62,10 +67,66 @@ class OllamaProvider(ModelProvider):
             base_url=self.base_url,
             timeout=timeout,
             transport=transport,
+            trust_env=False,
         )
 
     async def close(self) -> None:
         await self._client.aclose()
+
+    async def embed_memory(self, model: str, text: str) -> list[float] | None:
+        if self.inference_suspended:
+            return None
+        try:
+            async with self._inference_request():
+                response = await self._client.post(
+                    "/api/embed", json={"model": model, "input": text, "keep_alive": 0}, timeout=4.0
+                )
+                response.raise_for_status()
+                vector = response.json()["embeddings"][0]
+                if isinstance(vector, list) and 0 < len(vector) <= 8192:
+                    return [float(value) for value in vector]
+        except (httpx.HTTPError, IndexError, KeyError, ValueError, TypeError, ModelError):
+            logger.debug("Optional memory embedding was unavailable")
+        return None
+
+    @asynccontextmanager
+    async def _inference_request(self):
+        if self.inference_suspended:
+            raise ModelError("MODEL_SUSPENDED", "Wake SORA before starting inference.", retryable=True)
+        self.active_requests += 1
+        try:
+            yield
+        finally:
+            self.active_requests -= 1
+
+    async def release_managed_model(self) -> str:
+        if not self.exclusive:
+            return "shared_not_unloaded"
+        try:
+            if await self._resident():
+                response = await self._client.post(
+                    "/api/generate",
+                    json={"model": self.model, "keep_alive": 0, "stream": False},
+                    timeout=10,
+                )
+                response.raise_for_status()
+            return "still_resident" if await self._resident() else "not_resident"
+        except (httpx.HTTPError, ValueError):
+            return "unverified"
+
+    async def _resident(self) -> bool:
+        response = await self._client.get("/api/ps", timeout=5)
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
+            raise ValueError("Invalid Ollama residency response")
+        names = []
+        for entry in payload["models"]:
+            name = (entry.get("model") or entry.get("name")) if isinstance(entry, dict) else None
+            if not isinstance(name, str) or not name:
+                raise ValueError("Missing model identity in Ollama residency response")
+            names.append(name)
+        return self._is_installed(names)
 
     def _is_installed(self, installed: list[str]) -> bool:
         configured = self.model
@@ -268,8 +329,13 @@ class OllamaProvider(ModelProvider):
             "think": self.think,
             "options": options,
         }
+        if self.exclusive:
+            payload["keep_alive"] = "2m"
         try:
-            async with self._client.stream("POST", "/api/chat", json=payload) as response:
+            async with (
+                self._inference_request(),
+                self._client.stream("POST", "/api/chat", json=payload) as response,
+            ):
                 if response.status_code >= 400:
                     await response.aread()
                     raise ModelError(
@@ -326,8 +392,11 @@ class OllamaProvider(ModelProvider):
             "think": self.think,
             "options": self._base_options(temperature),
         }
+        if self.exclusive:
+            payload["keep_alive"] = "2m"
         try:
-            response = await self._client.post("/api/chat", json=payload)
+            async with self._inference_request():
+                response = await self._client.post("/api/chat", json=payload)
         except httpx.ConnectTimeout as exc:
             raise self._unavailable_from_exception(exc) from exc
         except httpx.TimeoutException as exc:

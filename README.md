@@ -13,8 +13,10 @@ Python core and a native Tauri shell that starts and supervises that core.
 > with explicit approval before destructive actions, and — when the optional
 > local voice environment is set up — runs a separate Voice Worker for
 > microphone VAD/STT, chunked F5-TTS speech, queued playback, barge-in and
-> personality modes. It cannot yet control the Windows desktop or other apps,
-> run terminal/network actions, or provide memory/dynamic skills (Phase 4+).
+> personality modes. SORA also has selected approval-gated Windows actions
+> and fixed terminal probes. The Tauri **Library** exposes local memory,
+> reviewed read-only workflows, task controls, and setup checks. Raw desktop
+> input remains disabled.
 > See [`docs/DEVELOPMENT_STATUS.md`](docs/DEVELOPMENT_STATUS.md) for the exact
 > verified state and evidence.
 
@@ -250,21 +252,12 @@ powershell -ExecutionPolicy Bypass -File scripts\build-core.ps1
 powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
-`dist\` receives `SORA.exe` and `SORA_Setup.exe` (plus the bundled
-`backend\sora-core.exe` used for the portable layout). SORA does **not**
-bundle Python, Node.js or Ollama for the end user to install manually: the
-core is a frozen executable inside the installer; WebView2 is present on
-Windows 11 and bootstrapped by the installer on Windows 10 if missing.
-The distribution was rebuilt after Phase 2 with the then-current sidecar and
-web bundle; the rebuilt release exe was smoke-tested (health, webview boot
-with the event socket, temp data dir with `sora.db` + `workspace\`, clean
-exit). The silent install/uninstall verification was done on the Phase 1
-installer and was not repeated on the rebuilt one. The Phase 3 Core sidecar,
-Tauri release app and NSIS installer have now been rebuilt; the frozen Core
-passed its real-model gate. The installer has **not** been installed or
-smoke-tested interactively. The separate voice worker environment/models are
-setup-time assets and are not packaged, so voice still requires the optional
-local setup described above.
+`dist\` receives `SORA.exe` and `SORA_Setup.exe` plus the frozen
+`backend\sora-core.exe` used for the portable layout. The current installer
+passed a silent install, bundled Core launch, shutdown, and uninstall smoke
+test. WebView2 must already be available; Ollama, the model, and the
+optional Voice Worker environment are provisioned separately. See the
+[Windows release guide](docs/WINDOWS_RELEASE.md).
 
 Models are never bundled because they are multiple gigabytes. Install Ollama
 separately and pull the model yourself (`ollama pull qwen3.5:4b`, ~3 GB).

@@ -40,8 +40,9 @@ class StructuredGenerator:
         schema_name: str,
         temperature: float = 0.1,
         before_request: Callable[[], Awaitable[None]] | None = None,
+        schema_override: dict[str, Any] | None = None,
     ) -> T:
-        schema = schema_model.model_json_schema()
+        schema = schema_override if schema_override is not None else schema_model.model_json_schema()
         extra_messages: list[ChatMessage] = []
 
         for attempt in range(self.max_repairs + 1):

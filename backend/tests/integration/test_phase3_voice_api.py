@@ -308,6 +308,7 @@ async def test_voice_end_to_end_transcript_streams_chunked_speech_and_barge_in(
         )
         assert started.status_code == 200, started.text
         assert started.json()["state"] == "listening"
+        session_id = started.json()["session"]["id"]
 
         fake_ollama.queue(
             json_action(decision("converse", "focus")),
@@ -344,7 +345,7 @@ async def test_voice_end_to_end_transcript_streams_chunked_speech_and_barge_in(
         assert detail.status_code == 200
         user_messages = [m for m in detail.json()["messages"] if m["role"] == "user"]
         assert [m["content"] for m in user_messages] == ["Explain something useful."]
-        assert user_messages[0]["client_message_id"] == "voice:u1"
+        assert user_messages[0]["client_message_id"] == f"voice:{session_id}:u1"
 
         speaks = worker.commands("speak")
         assert [item["chunk_id"] for item in speaks] == ["c1", "c2"]

@@ -45,15 +45,28 @@ async def test_registry_persists_manifests_and_exposes_safe_api(tmp_path: Path) 
     try:
         registry = SkillRegistry(db)
         await registry.register_builtins()
-        assert len(registry.list_registered()) == 5
+        assert len(registry.list_registered()) == 15
         stored = await registry.list_from_db()
-        assert {row["slug"] for row in stored} == {
+        slugs = {row["slug"] for row in stored}
+        assert {
             "fs.list_directory",
             "fs.read_text",
             "fs.write_text",
             "fs.create_directory",
             "fs.delete_path",
-        }
+        } <= slugs
+        assert {
+            "windows.observe_foreground",
+            "windows.list_processes",
+            "windows.launch_app",
+            "windows.run_command",
+            "windows.read_clipboard",
+            "windows.write_clipboard",
+            "windows.capture_screen",
+            "windows.inspect_controls",
+            "windows.terminate_process",
+            "windows.start_process",
+        } <= slugs
         api = registry.get_for_api("fs.write_text")
         assert api is not None
         assert api["slug"] == "fs.write_text"

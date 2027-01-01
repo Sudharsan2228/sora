@@ -23,6 +23,7 @@ from sora.engines.execution.errors import (
     SkillExecutionError,
 )
 from sora.engines.skills.manifest import SkillContext, SkillHandler, SkillManifest
+from sora.engines.skills.windows import WindowsSkillAdapters, windows_skills
 from sora.engines.skills.workspace import (
     INTERNAL_DIR,
     WorkspacePathError,
@@ -108,15 +109,17 @@ def _read_text_sync(args: dict[str, Any], ctx: SkillContext) -> dict[str, Any]:
         raise PreconditionSkillError("NOT_A_FILE", f"Not a file: {raw}")
     max_chars = int(args.get("max_chars", 20_000))
     try:
-        data = target.read_bytes()
+        with target.open("rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            data = stream.read(max_chars * 4 + 4)
     except OSError as error:
         raise PreconditionSkillError("FILE_UNREADABLE", str(error)) from error
     text = data.decode("utf-8", errors="replace")
-    truncated = len(text) > max_chars
+    truncated = len(text) > max_chars or size > len(data)
     return {
         "path": relative_display(ctx.workspace_root, target),
         "text": text[:max_chars],
-        "size_bytes": len(data),
+        "size_bytes": size,
         "truncated": truncated,
     }
 
@@ -382,5 +385,7 @@ _BUILTINS: list[tuple[SkillManifest, SkillHandler]] = [
 ]
 
 
-def builtin_skills() -> list[tuple[SkillManifest, SkillHandler]]:
-    return list(_BUILTINS)
+def builtin_skills(
+    windows: WindowsSkillAdapters | None = None,
+) -> list[tuple[SkillManifest, SkillHandler]]:
+    return [*_BUILTINS, *windows_skills(windows)]

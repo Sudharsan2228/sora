@@ -19,7 +19,7 @@ from sora.core.ids import utc_now
 from sora.persistence.voice import VoiceProfileRepository
 from sora.schemas import VoiceProfileOut, VoiceProfileRecord
 
-SUPPORTED_ENGINES = ("f5_tts",)
+SUPPORTED_ENGINES = ("f5_tts", "kokoro")
 SUPPORTED_LANGUAGES = ("en",)
 _ID_PATTERN = re.compile(r"^[a-z][a-z0-9_\-]{1,63}$")
 _SHA_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -30,9 +30,6 @@ _REQUIRED_FIELDS = (
     "engine",
     "checkpoint",
     "language",
-    "reference_audio_path",
-    "reference_audio_sha256",
-    "reference_text",
     "license_note",
 )
 
@@ -110,14 +107,25 @@ def validate_profile(
             "VOICE_PROFILE_LANGUAGE",
             f"Unsupported profile language '{language}'. Supported: {', '.join(SUPPORTED_LANGUAGES)}.",
         )
-    reference_audio_path = _require_string(data, "reference_audio_path")
-    expected_sha = _require_string(data, "reference_audio_sha256").lower()
-    if not _SHA_PATTERN.fullmatch(expected_sha):
-        raise VoiceProfileError(
-            "VOICE_PROFILE_HASH",
-            "Profile field 'reference_audio_sha256' must be a 64-character hex SHA-256.",
-        )
-    reference_text = _require_string(data, "reference_text")
+    preset = None
+    reference_audio_path = expected_sha = reference_text = ""
+    if engine == "f5_tts":
+        reference_audio_path = _require_string(data, "reference_audio_path")
+        expected_sha = _require_string(data, "reference_audio_sha256").lower()
+        if not _SHA_PATTERN.fullmatch(expected_sha):
+            raise VoiceProfileError(
+                "VOICE_PROFILE_HASH",
+                "Profile field 'reference_audio_sha256' must be a 64-character hex SHA-256.",
+            )
+        reference_text = _require_string(data, "reference_text")
+    else:
+        preset = _require_string(data, "preset")
+        if checkpoint != "kokoro-v1.0-int8" or preset != "af_heart":
+            raise VoiceProfileError("VOICE_PROFILE_PRESET", "Choose the supported Kokoro stock voice and checkpoint.")
+        model_dir = data_dir / "models" / "kokoro"
+        if verify_audio and not all((model_dir / name).is_file() for name in
+                                    ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")):
+            raise VoiceProfileError("VOICE_MODEL_MISSING", "Install the local Kokoro voice assets first.")
     license_note = _require_string(data, "license_note")
     consent = data.get("consent_recorded", False)
     if consent is not True:
@@ -146,30 +154,31 @@ def validate_profile(
         )
 
     root = data_dir.resolve()
-    reference = Path(reference_audio_path)
-    if reference.is_absolute() or reference.drive or reference.root:
-        raise VoiceProfileError(
-            "VOICE_PROFILE_REFERENCE_PATH",
-            "reference_audio_path must be relative to the SORA data directory.",
-        )
-    resolved = (root / reference).resolve()
-    try:
-        resolved.relative_to(root)
-    except ValueError as error:
-        raise VoiceProfileError(
-            "VOICE_PROFILE_REFERENCE_PATH",
-            "reference_audio_path escapes the SORA data directory.",
-        ) from error
-    if verify_audio:
-        if not resolved.is_file():
+    if engine == "f5_tts":
+        reference = Path(reference_audio_path)
+        if reference.is_absolute() or reference.drive or reference.root:
             raise VoiceProfileError(
-                "VOICE_PROFILE_AUDIO_MISSING", f"Reference audio not found: {resolved}"
+                "VOICE_PROFILE_REFERENCE_PATH",
+                "reference_audio_path must be relative to the SORA data directory.",
             )
-        if sha256_file(resolved) != expected_sha:
+        resolved = (root / reference).resolve()
+        try:
+            resolved.relative_to(root)
+        except ValueError as error:
             raise VoiceProfileError(
-                "VOICE_PROFILE_AUDIO_HASH",
-                "Reference audio SHA-256 does not match the profile; refusing a mismatched voice reference.",
-            )
+                "VOICE_PROFILE_REFERENCE_PATH",
+                "reference_audio_path escapes the SORA data directory.",
+            ) from error
+        if verify_audio:
+            if not resolved.is_file():
+                raise VoiceProfileError(
+                    "VOICE_PROFILE_AUDIO_MISSING", f"Reference audio not found: {resolved}"
+                )
+            if sha256_file(resolved) != expected_sha:
+                raise VoiceProfileError(
+                    "VOICE_PROFILE_AUDIO_HASH",
+                    "Reference audio SHA-256 does not match the profile; refusing a mismatched voice reference.",
+                )
 
     normalised = dict(data)
     normalised.update(
@@ -184,6 +193,7 @@ def validate_profile(
             "reference_audio_path": reference_audio_path,
             "reference_audio_sha256": expected_sha,
             "reference_text": reference_text,
+            "preset": preset,
             "speed": float(speed),
             "generation_settings": generation_settings,
             "style_variants": style_variants,
@@ -420,6 +430,7 @@ class VoiceProfileService:
             reference_audio_path=str(raw.get("reference_audio_path") or ""),
             reference_audio_sha256=str(raw.get("reference_audio_sha256") or ""),
             reference_text=str(raw.get("reference_text") or ""),
+            preset=raw.get("preset") if isinstance(raw.get("preset"), str) else None,
             speed=float(raw.get("speed") or 1.0) if isinstance(raw.get("speed", 1.0), (int, float)) else 1.0,
             generation_settings=raw.get("generation_settings") if isinstance(raw.get("generation_settings"), dict) else {},
             style_variants=raw.get("style_variants") if isinstance(raw.get("style_variants"), dict) else {},

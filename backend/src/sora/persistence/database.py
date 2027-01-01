@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import aiosqlite
+import sqlite_vec
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,7 @@ class Database:
         self.path = Path(path)
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
+        self.vector_search_available = False
 
     @property
     def connection(self) -> aiosqlite.Connection:
@@ -36,6 +38,16 @@ class Database:
         self._conn = await aiosqlite.connect(self.path)
         self._conn.row_factory = aiosqlite.Row
         async with self._lock:
+            self.vector_search_available = False
+            try:
+                await self._conn.enable_load_extension(True)
+                try:
+                    await self._conn.load_extension(sqlite_vec.loadable_path())
+                    self.vector_search_available = True
+                finally:
+                    await self._conn.enable_load_extension(False)
+            except (AttributeError, OSError, aiosqlite.Error) as error:
+                logger.warning("SQLite vector search unavailable; using keyword retrieval: %s", error)
             await self._conn.execute("PRAGMA foreign_keys = ON")
             await self._conn.execute("PRAGMA journal_mode = WAL")
             await self._conn.execute("PRAGMA synchronous = NORMAL")

@@ -7,6 +7,7 @@ from typing import Any
 from sora.core.ids import utc_now
 from sora.engines.skills.builtin import builtin_skills
 from sora.engines.skills.manifest import SkillHandler, SkillManifest
+from sora.engines.skills.windows import WindowsSkillAdapters
 from sora.persistence.database import Database
 from sora.schemas import SkillOut
 
@@ -26,8 +27,8 @@ class SkillRegistry:
         self.db = db
         self._skills: dict[str, RegisteredSkill] = {}
 
-    async def register_builtins(self) -> None:
-        for manifest, handler in builtin_skills():
+    async def register_builtins(self, windows: WindowsSkillAdapters | None = None) -> None:
+        for manifest, handler in builtin_skills(windows):
             await self.register(manifest, handler, source="builtin")
 
     async def register(

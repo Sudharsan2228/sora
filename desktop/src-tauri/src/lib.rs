@@ -1,6 +1,6 @@
 mod backend;
 
-use std::sync::Arc;
+use std::{fs, sync::Arc};
 
 use backend::{Backend, BackendConfig};
 use tauri::{
@@ -95,6 +95,23 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Enable Windows startup on first launch, while respecting a later opt-out
+/// from the tray menu.
+fn configure_startup_default(app: &tauri::App) {
+    let Ok(config_dir) = app.path().app_config_dir() else {
+        return;
+    };
+    let marker = config_dir.join("startup-default-configured");
+    if marker.exists() {
+        return;
+    }
+
+    if app.autolaunch().enable().is_ok() {
+        let _ = fs::create_dir_all(&config_dir);
+        let _ = fs::write(marker, b"enabled");
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -113,10 +130,11 @@ pub fn run() {
             backend.spawn_supervisor();
             app.manage(backend);
 
+            configure_startup_default(app);
             setup_tray(app)?;
 
-            // `--autostart` launches the shell quietly; the island is dormant
-            // until the user wakes it with the shortcut or tray.
+            // Startup launches stay quiet until the frontend has positioned
+            // and activated the compact island.
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![get_backend_config, show_island_window])

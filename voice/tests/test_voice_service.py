@@ -71,6 +71,60 @@ def test_normal_utterance_streams_partial_then_final_transcript(tmp_path: Path) 
     run(scenario())
 
 
+def test_final_transcript_never_overlaps_inflight_partial(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        h = Harness(tmp_path, partial_transcripts=True, partial_interval_seconds=0.05)
+        try:
+            await h.start()
+            state_lock = threading.Lock()
+            active = 0
+            max_active = 0
+            calls: list[int] = []
+            original = h.transcriber.transcribe
+
+            def slow_transcribe(audio: np.ndarray, sample_rate: int) -> Any:
+                nonlocal active, max_active
+                with state_lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                    calls.append(int(audio.size))
+                    call_number = len(calls)
+                try:
+                    # Keep the partial transcription in flight while the final
+                    # utterance arrives, reproducing the real worker race.
+                    time.sleep(0.25 if call_number == 1 else 0.02)
+                finally:
+                    with state_lock:
+                        active -= 1
+                return original(audio, sample_rate)
+
+            h.transcriber.transcribe = slow_transcribe  # type: ignore[method-assign]
+            start = h.mark()
+            await h.feed(speech_block(5))
+            await h.feed(speech_block(27))
+            # The first partial is allowed only after ~0.35 s of speech.
+            await asyncio.sleep(0.36)
+            await h.feed(speech_block(1))
+            await wait_until(lambda: len(calls) >= 1, timeout=2.0)
+            await h.feed(speech_block(1))
+            await h.feed(silence_block(16))
+            final = await h.wait_for("transcript.final", since=start, timeout=4.0)
+            assert final["text"] == "hello sora"
+            assert final["utterance_id"] == "utt_1"
+            assert len(calls) == 2
+            assert max_active == 1
+            # The stale partial was awaited for safety but discarded, so only
+            # the final transcript is published for this utterance.
+            assert h.named("transcript.partial", since=start) == []
+            assert h.named("transcript.final", since=start)[-1]["text"] == "hello sora"
+            metrics = await h.service.handle_command("metrics.snapshot", {})
+            assert metrics["metrics"]["partials_emitted"] == 0
+        finally:
+            await h.stop()
+
+    run(scenario())
+
+
 def test_silence_never_produces_a_transcript(tmp_path: Path) -> None:
     async def scenario() -> None:
         h = Harness(tmp_path)
@@ -718,7 +772,7 @@ def test_idle_endpoint_does_not_start_capture_without_a_mic(tmp_path: Path) -> N
             source_factory=broken_source,
             vad_factory=lambda: _loadable(lambda: calls.append("vad")),  # type: ignore[arg-type]
             transcriber_factory=lambda: _loadable(lambda: calls.append("stt")),  # type: ignore[arg-type]
-            synthesizer_factory=lambda: None,  # type: ignore[arg-type]
+            synthesizer_factory=lambda _profile: None,  # type: ignore[arg-type,return-value]
             output_factory=lambda _config: None,  # type: ignore[arg-type]
             config=WorkerConfig(),
         )

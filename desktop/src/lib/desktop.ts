@@ -5,7 +5,6 @@
 
 export const ISLAND_SHORTCUT = "CommandOrControl+Shift+Space";
 export const ISLAND_HOTKEY_HINT = "Ctrl+Shift+Space";
-const ANCHOR_STORAGE_KEY = "sora.island.anchor.v1";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -121,48 +120,9 @@ interface Anchor {
   y: number;
 }
 
-interface MonitorRect {
-  left: number;
-  top: number;
-  right: number;
-  bottom: number;
-}
-
-function loadAnchor(): Anchor | null {
-  try {
-    const raw = window.localStorage.getItem(ANCHOR_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<Anchor>;
-    if (typeof parsed.x !== "number" || typeof parsed.y !== "number") return null;
-    if (!Number.isFinite(parsed.x) || !Number.isFinite(parsed.y)) return null;
-    return { x: parsed.x, y: parsed.y };
-  } catch {
-    return null;
-  }
-}
-
-function saveAnchor(anchor: Anchor): void {
-  try {
-    window.localStorage.setItem(ANCHOR_STORAGE_KEY, JSON.stringify(anchor));
-  } catch {
-    // Storage is optional.
-  }
-}
-
-function anchorIsOnAnyMonitor(anchor: Anchor, monitors: MonitorRect[]): boolean {
-  return monitors.some(
-    (rect) =>
-      anchor.x >= rect.left &&
-      anchor.x <= rect.right &&
-      anchor.y >= rect.top - 40 &&
-      anchor.y <= rect.bottom - 24,
-  );
-}
-
 /**
- * Position the native island window at the top centre of the primary monitor
- * (or at the user's last dragged position if it is still on a connected
- * monitor). Returns the anchor the window is currently using.
+ * Position the native island window flush against the top centre of the
+ * primary monitor. A notch is screen chrome, not a draggable floating window.
  */
 export async function positionIslandWindow(width: number, height: number): Promise<Anchor | null> {
   if (!isTauriRuntime()) return null;
@@ -170,23 +130,16 @@ export async function positionIslandWindow(width: number, height: number): Promi
     const api = await import("@tauri-apps/api/window");
     const { getCurrentWindow, LogicalPosition, LogicalSize } = api;
     const win = getCurrentWindow();
-    const [primary, monitors] = await Promise.all([api.primaryMonitor(), api.availableMonitors()]);
-    const fallback = primary ?? monitors[0] ?? (await api.currentMonitor());
+    const primary = await api.primaryMonitor();
+    const fallback = primary ?? (await api.currentMonitor());
     if (!fallback) return null;
 
-    const rects: MonitorRect[] = monitors.map((monitor) => {
-      const pos = monitor.position.toLogical(monitor.scaleFactor);
-      const size = monitor.size.toLogical(monitor.scaleFactor);
-      return { left: pos.x, top: pos.y, right: pos.x + size.width, bottom: pos.y + size.height };
-    });
     const primaryPos = fallback.position.toLogical(fallback.scaleFactor);
     const primarySize = fallback.size.toLogical(fallback.scaleFactor);
-    const defaultAnchor: Anchor = {
+    const anchor: Anchor = {
       x: primaryPos.x + primarySize.width / 2,
-      y: primaryPos.y + 6,
+      y: primaryPos.y,
     };
-    const stored = loadAnchor();
-    const anchor = stored && anchorIsOnAnyMonitor(stored, rects) ? stored : defaultAnchor;
 
     await win.setSize(new LogicalSize(Math.max(1, Math.round(width)), Math.max(1, Math.round(height))));
     await win.setPosition(
@@ -200,10 +153,8 @@ export async function positionIslandWindow(width: number, height: number): Promi
 }
 
 export interface IslandWindowController {
-  /** Resize and re-centre the window around the dragged anchor. */
+  /** Resize the notch while keeping it fixed to the top-centre anchor. */
   applySize(width: number, height: number): Promise<void>;
-  /** Start observing user drags so the anchor and saved position stay current. */
-  watchDrags(): Promise<Cleanup>;
 }
 
 /** Create the native window controller. Returns null outside Tauri. */
@@ -222,12 +173,9 @@ export async function createIslandWindowController(
     // Show is best effort.
   }
   if (!anchor) return null;
-  let lastProgrammaticMove = 0;
-
   const applySize = async (width: number, height: number) => {
     const w = Math.max(1, Math.round(width));
     const h = Math.max(1, Math.round(height));
-    lastProgrammaticMove = performance.now();
     try {
       await win.setSize(new LogicalSize(w, h));
       if (anchor) {
@@ -240,34 +188,5 @@ export async function createIslandWindowController(
     }
   };
 
-  const watchDrags = async (): Promise<Cleanup> => {
-    try {
-      const unlisten = await win.onMoved(() => {
-        if (performance.now() - lastProgrammaticMove < 350) return;
-        void (async () => {
-          try {
-            const [scale, outer, pos] = await Promise.all([
-              win.scaleFactor(),
-              win.outerSize(),
-              win.outerPosition(),
-            ]);
-            const logicalOuter = outer.toLogical(scale);
-            const logicalPos = pos.toLogical(scale);
-            anchor = {
-              x: logicalPos.x + logicalOuter.width / 2,
-              y: logicalPos.y,
-            };
-            saveAnchor(anchor);
-          } catch {
-            // Position tracking is best effort.
-          }
-        })();
-      });
-      return unlisten;
-    } catch {
-      return () => {};
-    }
-  };
-
-  return { applySize, watchDrags };
+  return { applySize };
 }

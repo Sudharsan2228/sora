@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -204,6 +206,63 @@ def test_whisper_wraps_backend_errors(tmp_path: Path) -> None:
     with pytest.raises(SpeechRecognitionError) as caught:
         transcriber.transcribe(np.ones(1600, dtype=np.float32))
     assert "native failure" in str(caught.value)
+
+
+def test_whisper_serializes_concurrent_transcriptions(tmp_path: Path) -> None:
+    """whisper.cpp is not thread-safe: concurrent calls aborted the worker."""
+
+    model_path = tmp_path / "ggml-base.en.bin"
+    model_path.write_bytes(b"placeholder")
+    transcriber = WhisperCppTranscriber(model_path)
+
+    state_lock = threading.Lock()
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    active = 0
+    max_active = 0
+    calls: list[int] = []
+
+    class _SlowModel:
+        def transcribe(self, audio, **kwargs):
+            nonlocal active, max_active
+            with state_lock:
+                active += 1
+                max_active = max(max_active, active)
+                calls.append(int(audio.size))
+                call_number = len(calls)
+            try:
+                if call_number == 1:
+                    first_entered.set()
+                    release_first.wait(timeout=2.0)
+                return [_FakeSegment(0, 100, f"call {call_number}")]
+            finally:
+                with state_lock:
+                    active -= 1
+
+    transcriber._model = _SlowModel()
+    audio = np.zeros(1600, dtype=np.float32)
+    results: list[str] = []
+
+    def run_call() -> None:
+        results.append(transcriber.transcribe(audio).text)
+
+    first = threading.Thread(target=run_call)
+    first.start()
+    assert first_entered.wait(timeout=2.0)
+    second = threading.Thread(target=run_call)
+    second.start()
+    # The second call must block on the transcriber lock rather than enter the
+    # native model while the first transcription is still running.
+    time.sleep(0.2)
+    assert len(calls) == 1
+    assert max_active == 1
+    release_first.set()
+    first.join(timeout=3.0)
+    second.join(timeout=3.0)
+    assert not first.is_alive() and not second.is_alive()
+    assert len(calls) == 2
+    assert max_active == 1
+    assert sorted(results) == ["call 1", "call 2"]
 
 
 # --------------------------------------------------------------------------- #

@@ -81,11 +81,14 @@ async def retry_task(request: Request, task_id: str) -> TaskOut:
 async def list_approvals(
     request: Request,
     task_id: str | None = None,
+    conversation_id: str | None = None,
     status: ApprovalStatus | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> list[ApprovalOut]:
     services = get_services(request)
-    return await services.tasks.list_approvals(task_id=task_id, status=status, limit=limit)
+    return await services.tasks.list_approvals(
+        task_id=task_id, conversation_id=conversation_id, status=status, limit=limit,
+    )
 
 
 @router.get("/approvals/{approval_id}", response_model=ApprovalOut)

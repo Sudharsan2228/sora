@@ -6,6 +6,7 @@ import { ApprovalPanel } from "./ApprovalPanel";
 import { CompletedPill } from "./CompactPill";
 import { ErrorPanel } from "./ErrorPanel";
 import { ListeningPill } from "./ListeningPill";
+import { ReadyPill } from "./ReadyPill";
 import { TaskExecutionPanel } from "./TaskPanel";
 import { Waveform } from "./Waveform";
 import type { TaskDetail } from "../../lib/types";
@@ -23,6 +24,18 @@ const task: TaskDetail = {
 };
 
 describe("CompactPill surfaces", () => {
+  it("ready pill is a compact, explicit entry point to the conversation", async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    render(<ReadyPill onOpen={onOpen} />);
+    const pill = screen.getByRole("button", { name: "Open SORA conversation" });
+    expect(pill).toHaveClass("ready-pill");
+    expect(pill).toHaveTextContent("SORA");
+    expect(within(pill).getByTestId("sora-mark")).toHaveAttribute("data-state", "activated");
+    await user.click(pill);
+    expect(onOpen).toHaveBeenCalledOnce();
+  });
+
   it("completed pill shows a success indicator and reopens on activation", async () => {
     const user = userEvent.setup();
     const onOpen = vi.fn();
@@ -178,6 +191,26 @@ describe("ApprovalPanel", () => {
     await user.click(screen.getByRole("button", { name: "Reject" }));
     expect(onApprove).toHaveBeenCalledTimes(1);
     expect(onReject).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the exact capability, arguments, and expiry for an approval", () => {
+    render(
+      <ApprovalPanel
+        approval={{
+          id: "apr_2",
+          title: "Launch VS Code",
+          summary: "SORA requests permission to launch the approved application.",
+          risk: "R2",
+          capability: "app.launch",
+          arguments: { app_id: "vscode", workspace_path: "sora" },
+          expiresAt: "2027-01-01T01:00:00Z",
+        }}
+        actionsEnabled
+      />,
+    );
+    expect(screen.getByTestId("approval-capability")).toHaveTextContent("app.launch");
+    expect(screen.getByTestId("approval-arguments")).toHaveTextContent('"workspace_path": "sora"');
+    expect(screen.getByTestId("approval-expiry")).toHaveTextContent("2027-01-01T01:00:00Z");
   });
 
   it("disables the buttons while a decision is in flight and shows a refusal inline", () => {

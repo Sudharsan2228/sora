@@ -56,6 +56,11 @@ function MessageItem({ message }: { message: Message }) {
       </header>
 
       {message.content && <div className="msg__body">{message.content}</div>}
+      {!!message.delivery?.memory_sources?.length && (
+        <footer className="msg__foot">
+          Memory context: {message.delivery.memory_sources.map((item) => item.label).join(", ")}
+        </footer>
+      )}
 
       {isError && message.error && (
         <div className="msg__failure" role="note">
@@ -101,9 +106,9 @@ export function Transcript({
           <p className="micro standby__eyebrow">Local core · ready</p>
           <h2 className="standby__title">Ask SORA anything.</h2>
           <p className="standby__copy">
-            Type a question or think out loud. In this build SORA can hold a conversation and run
-            approval-gated tasks inside its own workspace — voice and full computer control are
-            not enabled yet.
+            Type a question or think out loud. SORA can run workspace tasks and selected Windows
+            actions. Sensitive actions require approval; keyboard and mouse automation remain
+            disabled.
           </p>
           <div className="standby__prompts" aria-label="Suggested prompts">
             {SUGGESTIONS.map((suggestion) => (

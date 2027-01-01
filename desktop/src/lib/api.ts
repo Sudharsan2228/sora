@@ -8,10 +8,14 @@ import type {
   ConversationSummary,
   DeviceSelection,
   Health,
+  LocalTask,
+  MemoryDraft,
+  MemoryItem,
   MessageAccepted,
   ModeOverride,
   PresenceOut,
   SystemInfo,
+  SetupStatus,
   TurnError,
   VoiceDeviceSelectResult,
   VoiceDevices,
@@ -21,6 +25,7 @@ import type {
   VoiceSettings,
   VoiceSettingsUpdateResult,
   VoiceStatus,
+  WorkflowVersion,
 } from "./types";
 import { deviceSelectionBody, parseVoiceDevices, settingsPatch } from "./voice";
 
@@ -169,6 +174,7 @@ export class SoraApi {
     if (!response.ok) {
       throw await SoraApiError.fromResponse(response);
     }
+    if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
   }
 
@@ -179,6 +185,56 @@ export class SoraApi {
 
   systemInfo(): Promise<SystemInfo> {
     return this.request<SystemInfo>("/system/info");
+  }
+
+  setupStatus(): Promise<SetupStatus> {
+    return this.request("/system/setup");
+  }
+
+  listMemory(conversationId: string | null): Promise<MemoryItem[]> {
+    return this.request(`/memory${conversationId ? `?conversation_id=${encodeURIComponent(conversationId)}` : ""}`);
+  }
+
+  saveMemory(body: MemoryDraft, id?: string): Promise<MemoryItem> {
+    return this.request(id ? `/memory/${encodeURIComponent(id)}` : "/memory", {
+      method: id ? "PUT" : "POST", body: JSON.stringify(body),
+    });
+  }
+
+  forgetMemory(id: string): Promise<void> {
+    return this.request(`/memory/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  listWorkflows(): Promise<WorkflowVersion[]> {
+    return this.request("/workflows");
+  }
+
+  proposeWorkflow(slug: string, path: string): Promise<WorkflowVersion> {
+    return this.request("/workflows/candidates", { method: "POST", body: JSON.stringify({ slug, path }) });
+  }
+
+  reviewWorkflow(item: WorkflowVersion, decision: "enable" | "disable"): Promise<WorkflowVersion> {
+    return this.request(`/workflows/${encodeURIComponent(item.slug)}/${item.version}/review`, {
+      method: "PUT", body: JSON.stringify({ decision, review_hash: item.review_hash }),
+    });
+  }
+
+  runWorkflow(item: WorkflowVersion, conversationId: string): Promise<LocalTask> {
+    return this.request(`/workflows/${encodeURIComponent(item.slug)}/${item.version}/runs`, {
+      method: "POST", body: JSON.stringify({ conversation_id: conversationId, review_hash: item.review_hash }),
+    });
+  }
+
+  listTasks(conversationId: string): Promise<LocalTask[]> {
+    return this.request(`/tasks?conversation_id=${encodeURIComponent(conversationId)}`);
+  }
+
+  controlTask(id: string, action: "pause" | "resume" | "cancel"): Promise<LocalTask> {
+    return this.request(`/tasks/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+  }
+
+  getTask(id: string): Promise<LocalTask> {
+    return this.request(`/tasks/${encodeURIComponent(id)}`);
   }
 
   listConversations(): Promise<ConversationSummary[]> {

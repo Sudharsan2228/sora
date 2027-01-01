@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import stat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 INTERNAL_DIR = ".sora"
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
@@ -63,6 +63,15 @@ def resolve_inside_workspace(root: Path, raw: str) -> Path:
     parts = [part for part in text.split("/") if part not in ("", ".")]
     if any(part == ".." for part in parts):
         raise WorkspacePathError("PATH_TRAVERSAL", "Parent traversal is not allowed.")
+
+    if os.name == "nt":
+        is_reserved = getattr(os.path, "isreserved", None)
+        if any(
+            part.endswith((".", " "))
+            or (is_reserved(part) if is_reserved is not None else PureWindowsPath(part).is_reserved())
+            for part in parts
+        ):
+            raise WorkspacePathError("PATH_RESERVED", "Reserved Windows names are not workspace paths.")
 
     root_resolved = Path(root).resolve()
     _check_components(root_resolved, tuple(parts))

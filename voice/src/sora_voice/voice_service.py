@@ -200,7 +200,7 @@ class VoiceService:
         source_factory: Callable[[WorkerConfig], AudioSource],
         vad_factory: Callable[[], VadModel],
         transcriber_factory: Callable[[], Transcriber],
-        synthesizer_factory: Callable[[], Synthesizer],
+        synthesizer_factory: Callable[[VoiceProfile], Synthesizer],
         output_factory: Callable[[WorkerConfig], AudioOutput],
         data_root: str | Path | None = None,
         device_lister: Callable[[], dict[str, Any]] | None = None,
@@ -225,6 +225,7 @@ class VoiceService:
         self._vad: VadModel | None = None
         self._transcriber: Transcriber | None = None
         self._synthesizer: Synthesizer | None = None
+        self._synthesizer_engine: tuple[str, str, str | None] | None = None
         self._profile: VoiceProfile | None = None
 
         self._endpointer = self._new_endpointer()
@@ -246,6 +247,7 @@ class VoiceService:
         self._utterance_count = 0
         self._last_partial_at = 0.0
         self._partial_busy = False
+        self._partial_task: asyncio.Task[None] | None = None
         self._partial_gen = 0
         self._last_level_at = 0.0
         self._mic_guard_until = 0.0
@@ -750,6 +752,14 @@ class VoiceService:
         utterance_id = f"utt_{self._utterance_count}"
         loop = asyncio.get_running_loop()
         await self._set_state("transcribing", {"utterance_id": utterance_id, "speech_ms": speech_ms})
+        # Never let the final transcript overlap an in-flight partial: the
+        # partial is invalidated by the generation bump above, and whisper.cpp
+        # must not run two transcriptions on the same model concurrently.
+        pending_partial = self._partial_task
+        if pending_partial is not None and not pending_partial.done():
+            await asyncio.gather(pending_partial, return_exceptions=True)
+        if not self._session_active:
+            return
         if self._transcriber is None:
             try:
                 self._transcriber = self._transcriber_factory()
@@ -813,7 +823,9 @@ class VoiceService:
         self._partial_busy = True
         gen = self._partial_gen
         utterance_id = f"utt_{self._utterance_count + 1}"
-        asyncio.create_task(self._emit_partial(audio, utterance_id, gen), name="sora-voice-partial")
+        self._partial_task = asyncio.create_task(
+            self._emit_partial(audio, utterance_id, gen), name="sora-voice-partial"
+        )
 
     async def _emit_partial(self, audio: np.ndarray, utterance_id: str, gen: int) -> None:
         loop = asyncio.get_running_loop()
@@ -838,12 +850,25 @@ class VoiceService:
             logger.debug("partial transcript failed", exc_info=True)
         finally:
             self._partial_busy = False
+            if self._partial_task is asyncio.current_task():
+                self._partial_task = None
 
     # -- speech production ------------------------------------------------------
 
-    def _create_synthesizer(self) -> Synthesizer:
-        if self._synthesizer is None:
-            self._synthesizer = self._synthesizer_factory()
+    def _create_synthesizer(self, profile: VoiceProfile) -> Synthesizer:
+        engine = (profile.engine, profile.checkpoint, profile.preset)
+        if self._synthesizer is None or self._synthesizer_engine != engine:
+            previous = self._synthesizer
+            self._synthesizer = None
+            self._synthesizer_engine = None
+            unload = getattr(previous, "unload", None)
+            if callable(unload):
+                try:
+                    unload()
+                except Exception:
+                    logger.debug("previous synthesizer unload failed", exc_info=True)
+            self._synthesizer = self._synthesizer_factory(profile)
+            self._synthesizer_engine = engine
         return self._synthesizer
 
     async def _cmd_speak(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -975,7 +1000,7 @@ class VoiceService:
                 if profile is None:
                     raise _SpeechFailure("VOICE_PROFILE_MISSING", "No voice profile is active.")
                 try:
-                    synthesizer = self._create_synthesizer()
+                    synthesizer = self._create_synthesizer(profile)
                 except Exception as error:
                     raise _SpeechFailure("VOICE_SYNTHESIS_UNAVAILABLE", f"Speech synthesis could not start: {error}") from error
                 synth = await loop.run_in_executor(

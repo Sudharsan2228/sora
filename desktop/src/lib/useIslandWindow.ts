@@ -2,10 +2,11 @@ import { useEffect, useRef, type RefObject } from "react";
 
 import { createIslandWindowController, type IslandWindowController } from "./desktop";
 
-/** Small invisible footprint kept while the island is dormant. */
-const HIDDEN_SIZE = { width: 240, height: 64 } as const;
-/** Transparent margin around the visible island (matches .island-stage padding). */
-const WINDOW_PADDING = 24;
+/** Minimal invisible footprint kept while the island is dormant. */
+const HIDDEN_SIZE = { width: 160, height: 8 } as const;
+/** Side + bottom breathing room; the top edge is deliberately flush. */
+const WINDOW_PADDING_X = 24;
+const WINDOW_PADDING_Y = 16;
 const HIDDEN_DELAY_MS = 220;
 
 /**
@@ -22,7 +23,6 @@ export function useIslandWindow(
 
   useEffect(() => {
     let cancelled = false;
-    let cleanup: (() => void) | undefined;
 
     void (async () => {
       const controller = await createIslandWindowController(420, 116);
@@ -30,15 +30,11 @@ export function useIslandWindow(
         return;
       }
       controllerRef.current = controller;
-      if (controller) {
-        cleanup = await controller.watchDrags();
-      }
     })();
 
     return () => {
       cancelled = true;
       controllerRef.current = null;
-      cleanup?.();
     };
   }, []);
 
@@ -57,8 +53,8 @@ export function useIslandWindow(
         return;
       }
       void controller.applySize(
-        Math.ceil(rect.width) + WINDOW_PADDING,
-        Math.ceil(rect.height) + WINDOW_PADDING,
+        Math.ceil(rect.width) + WINDOW_PADDING_X,
+        Math.ceil(rect.height) + WINDOW_PADDING_Y,
       );
     };
 

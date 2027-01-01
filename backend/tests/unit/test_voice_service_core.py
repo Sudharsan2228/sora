@@ -288,12 +288,14 @@ async def test_voice_turn_streams_chunked_speech_with_epoch_and_delivery(tmp_pat
         assert partial_status.last_transcript.kind == "partial"
         assert partial_status.state == "listening"
         assert "voice.transcript" in await event_types(h)
+        session_id = partial_status.session.id
+        assert session_id is not None
 
         turn_id = await submit_utterance(h, "Tell me something useful.", "u1")
         assert len(h.turns.submitted) == 1
         conversation, user_message = h.turns.submitted[0]
         assert user_message.content == "Tell me something useful."
-        assert user_message.client_message_id == "voice:u1"
+        assert user_message.client_message_id == f"voice:{session_id}:u1"
         assert conversation.mode_override is None
         assert (await h.service.snapshot()).partial_transcript == ""
         assert (await h.service.snapshot()).state == "thinking"
@@ -359,12 +361,48 @@ async def test_voice_turn_streams_chunked_speech_with_epoch_and_delivery(tmp_pat
         await close_voice(h)
 
 
+async def test_worker_utterance_ids_do_not_collide_across_sessions(tmp_path: Any) -> None:
+    """A worker restarts its utterance counter at utt_1; a new session speaking
+    into the same conversation must still create a new user turn."""
+
+    h = await make_voice(tmp_path)
+    try:
+        worker = await start_with_profile(h)
+        first_session = (await h.service.snapshot()).session.id
+        await submit_utterance(h, "First session question.", "u1")
+        assert len(h.turns.submitted) == 1
+        conversation, first_message = h.turns.submitted[0]
+        assert first_message.client_message_id == f"voice:{first_session}:u1"
+
+        await h.service.stop_session(reason="user")
+        again = await h.service.start_session(conversation_id=conversation.id)
+        second_session = again.session.id
+        assert second_session is not None and second_session != first_session
+        new_worker = h.factory.current
+        await new_worker.emit(
+            "transcript.final",
+            {"utterance_id": "u1", "text": "Second session question.", "speech_ms": 900},
+        )
+        assert len(h.turns.submitted) == 2
+        conversation_again, second_message = h.turns.submitted[1]
+        assert conversation_again.id == conversation.id
+        assert second_message.content == "Second session question."
+        assert second_message.client_message_id == f"voice:{second_session}:u1"
+        assert second_message.client_message_id != first_message.client_message_id
+
+        # In-session redelivery of the same final transcript is still ignored.
+        await new_worker.emit("transcript.final", {"utterance_id": "u1", "text": "Second session question."})
+        assert len(h.turns.submitted) == 2
+    finally:
+        await close_voice(h)
+
+
 async def test_speed_is_clamped_and_profile_without_active_voice_degrades_to_text(tmp_path: Any) -> None:
     h = await make_voice(tmp_path, voice_chunk_min_chars=10)
     try:
         worker = await start_with_profile(h)
         await h.service.update_settings({"speed": 1.5})
-        # Profile speed default is 1.0 here; make the active profile faster on disk.
+        # Increase the active profile's on-disk speed from its default.
         record = await h.profiles.repository.get("voice_primary")
         assert record is not None
         import json

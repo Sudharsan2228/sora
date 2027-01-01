@@ -4,7 +4,7 @@
 **Tagline:** “Your Computer. Your Intelligence. Your SORA.”  
 **Platform:** Windows 10/11, fully offline at runtime  
 **Planning baseline:** 31 December 2026  
-**Status:** Architecture and roadmap complete; implementation not started
+**Status:** Architecture and roadmap baseline; implementation in progress
 
 > This document is the single planning reference for SORA. It merges the original agent/Windows-control specification with the natural voice and conversational-personality specification. If implementation details change, update this document and record the reason in an ADR under `docs/adr/`.
 
@@ -486,10 +486,11 @@ Example fields:
 ```
 
 - Reference audio and text are both required for F5-TTS conditioning.
+- The natural default path is a **Kokoro stock voice** profile (`"engine": "kokoro"`, `"checkpoint": "kokoro-v1.0-int8"`, `"preset": "af_heart"`): Apache-2.0 model/voices, CPU-only, no reference recording or consent-cloning step. Its `.onnx` and `voices-v1.0.bin` assets are provisioned explicitly by `scripts\setup-kokoro.ps1` under `%LOCALAPPDATA%\SORA\models\kokoro` and are never downloaded at runtime. Custom F5-TTS profiles remain available.
 - Profile files live under `%LOCALAPPDATA%\SORA\voices\`; profiles are indexed in SQLite.
-- Settings are validated against engine capabilities before activation.
-- Switching profiles or languages does not require modifying Core or TTS code.
-- Invalid/missing audio, transcript mismatch, or unsupported language produces a visible error.
+- Settings are validated against engine capabilities before activation (F5 local reference binding; Kokoro local assets, checkpoint and supported preset).
+- The Voice Worker selects the synthesizer from the active profile and reloads/unloads it when engine, checkpoint or preset changes; switching profiles or languages does not require modifying Core or TTS code.
+- Invalid/missing audio or assets, transcript mismatch, or unsupported language/preset produces a visible error (for example `VOICE_MODEL_MISSING`, `VOICE_PROFILE_PRESET`).
 
 ### 7.8 Echo, Noise, and Devices
 
@@ -507,7 +508,7 @@ The interface exposes real states from Core and Voice Worker:
 
 - Listening/speaking animations are driven by real audio levels and state.
 - After barge-in, the UI immediately reflects that SORA stopped and is listening.
-- Voice settings cover device, wake-word on/off, push-to-talk, profile, language, speed, mode override, and output volume.
+- Voice settings cover device, wake-word on/off, push-to-talk, profile, language, speed, mode override, and output volume. In the native WPF shell these live in **tray → Voice → Voice setup…** (`Views\VoiceWindow`), with honest worker/profile status, validation errors, microphone permission, echo mode (headset / speaker), barge-in, partial transcripts, speed and volume.
 - The interface is a mission-control surface around the central AI core, not a text-to-speech utility or chat-bubble app.
 
 ---
@@ -924,14 +925,27 @@ No phase is marked complete without passing its tests and recording evidence in 
 | **1. Core Foundation** | Repo, FastAPI, SQLite migrations, Ollama adapter, structured turn decision, streaming conversation path, Tauri shell, text interaction, mode/delivery fields | Real local model completes a structured turn; history persists across restart; backend/frontend tests pass; no tools or voice yet |
 | **V0. Voice Feasibility Spike** | Separate voice environment, mic capture, Silero, whisper.cpp, F5-TTS with authorized reference audio, latency/VRAM benchmark report | Measured results on target laptop; selected initial TTS/LLM residency configuration; license/consent documented |
 | **2. Agent Intelligence & Safety Kernel** | Planning, DAG, Orchestrator, task persistence, checkpoints, Skill Engine, typed tool calls, Verification, Security policy, approvals, audit, event timeline, safe test skills in test workspace | Scripted objective succeeds via generic skills; injected failure retries/replans within budget; simulated crash resumes safely; forbidden action is denied/queued for approval |
-| **3. Voice MVP & Real-Time Personality** | Voice Worker integrated with Core, profile config, VAD/STT, F5-TTS chunk pipeline, playback, barge-in, echo handling, modes, voice UI states/settings | Normal/long/rapid/noisy/interrupted conversations pass; modes adapt and can be overridden; barge-in stops playback; offline verified; soak/latency gates met |
+| **3. Voice MVP & Real-Time Personality** | Voice Worker integrated with Core, profile config, VAD/STT, natural Kokoro stock voice + F5-TTS chunk pipeline, playback, barge-in, echo handling, modes, voice UI states/settings | Normal/long/rapid/noisy/interrupted conversations pass; modes adapt and can be overridden; barge-in stops playback; offline verified; soak/latency gates met. **Software implementation and hardware-free pipeline/crash-recovery tests complete; real microphone/acoustic/live-latency/soak gates remain pending.** |
 | **4. Windows Computer Control & First Demo** | Windows app/file/terminal/process/clipboard/screenshot/UIA adapters, approvals UI, Perception/Verification integration | “Prepare my development workspace” completes through generic skills on real Windows, with evidence and approval flow; blocked cases reported honestly |
 | **5. Memory** | Episodic/semantic memory, local embeddings, hybrid retrieval, context assembly, memory UI, forget/edit controls | Preference persists across restart; relevant memories help; irrelevant/conflicting memories handled correctly; sources shown |
 | **6. Autonomous Execution Hardening** | Multiple queues, priorities, failure taxonomy, replanning, cancellation, resume offers, budgets, long-running/background tasks | Chaos/soak tests show bounded recovery, no infinite loops, correct checkpoint/resume, responsive UI |
 | **7. Dynamic Skills** | Documentation ingestion, candidate manifests, declarative workflow composition, validation, sandbox, approval, versioning, rollback | A simple skill is created from local docs, reviewed, registered, used, disabled, and rolled back; nothing auto-executes |
-| **8. Packaging & Acceptance** | Tauri sidecars/installer, model/asset provisioning checks, licenses, performance tuning, accessibility, polish, full offline acceptance | Installed app works with network disabled; voice/agent/task/memory flows pass; docs and third-party notices complete |
+| **8. Packaging & Acceptance** | Native WPF/NSIS installer with bundled frozen Core, separate voice worker/model provisioning, licenses, performance tuning, accessibility, polish, full offline acceptance | Installed app works with network disabled; voice/agent/task/memory flows pass; docs and third-party notices complete. **Installed WPF text-turn smoke, shell/Core shutdown and uninstall preservation passed on the rebuilt package; full offline and hardware voice acceptance remain pending.** |
 
 Memory and autonomy are placed after the first Windows demo, but Phase 2 already includes checkpointing, basic resume, budgets, and failure handling so correctness is not retrofitted.
+
+**Current implementation status:** The real-Windows “Prepare my development
+workspace” demonstration passed using the native WPF island and Core with local
+Ollama. See `DEVELOPMENT_STATUS.md` for the approval and verification evidence.
+Raw desktop input and broad window control remain disabled pending their
+separate arming, visibility, foreground-validation, and emergency-stop safety
+path. The local library now exposes explicit memory, task controls and
+reviewed read-only workflows. Phase 3 adds the natural local Kokoro stock voice
+(`scripts\setup-kokoro.ps1`) and the native WPF **Voice setup** window, verified
+with CPU synthesis, WPF window smoke and hardware-free pipeline/crash-recovery
+tests; real microphone/acoustic/live-latency/soak acceptance is still pending.
+See `DEVELOPMENT_STATUS.md` for implementation evidence and open acceptance
+gates, and `WINDOWS_RELEASE.md` for Windows packaging and local provisioning.
 
 ---
 
@@ -1009,7 +1023,7 @@ Additional checks: missing profile/reference audio, wrong transcript, corrupt au
 6. **AD-006 — Structure for action, stream for speech.** Small structured route decision; plain-text streaming only on the no-side-effect conversational path; plan JSON validated before execution.
 7. **AD-007 — Bounded execute → observe → verify → recover loop.** No infinite retries/replans; uncertain non-idempotent outcomes require observation or user input.
 8. **AD-008 — Conversation Manager and Personality Controller live in Core, not TTS.** Voice Worker has no reasoning or persona of its own.
-9. **AD-009 — F5-TTS is the initial TTS adapter, not the architecture.** Chunk pipelining; replaceable engine; weights and reference voice are external licensed configuration.
+9. **AD-009 — TTS engines are replaceable adapters, not the architecture.** Chunk pipelining; F5-TTS remains available for reference voices, while the default natural local voice is the CPU-only Kokoro stock adapter (`af_heart`, Apache-2.0); weights and reference voice are external licensed configuration.
 10. **AD-010 — Voice profiles are versioned external data.** Reference audio, reference text, language, settings, style variants, and consent/license metadata are configurable without code changes.
 11. **AD-011 — Wake word opens a live session; VAD handles turns and barge-in inside it.** Push-to-talk is always available; barge-in stops speech, not work.
 12. **AD-012 — Dynamic skills are declarative first.** Executable generated skills require sandboxing and approval and remain the highest-risk phase.

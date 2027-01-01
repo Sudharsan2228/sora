@@ -22,7 +22,7 @@ class TurnDecision(BaseModel):
         if self.route == "task":
             cleaned = " ".join((self.objective or "").split())
             if not cleaned:
-                raise ValueError("objective is required when route is 'task'")
+                raise ValueError("the task route requires an objective")
             self.objective = cleaned[:600]
         else:
             self.objective = None

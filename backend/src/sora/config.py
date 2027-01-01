@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+from ipaddress import ip_address
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_CORS_ORIGINS = (
@@ -56,6 +58,23 @@ class Settings(BaseSettings):
     # the cost of VRAM headroom. None keeps Ollama's own placement.
     model_num_ctx: int | None = Field(default=None, ge=512, le=262144)
     model_num_gpu: int | None = Field(default=None, ge=0, le=999)
+    # Opt in only when no other client uses the configured Ollama model.
+    model_exclusive: bool = False
+    memory_embedding_model: str | None = None
+
+    @field_validator("ollama_base_url")
+    @classmethod
+    def only_local_ollama(cls, value: str) -> str:
+        address = urlsplit(value)
+        host = address.hostname or ""
+        try:
+            local = host == "localhost" or ip_address(host).is_loopback
+        except ValueError:
+            local = False
+        if (address.scheme not in {"http", "https"} or not local or address.username is not None
+                or address.path not in {"", "/"} or address.query or address.fragment):
+            raise ValueError("Ollama must use an HTTP(S) loopback address such as http://127.0.0.1:11434.")
+        return value
 
     structured_repair_attempts: int = Field(default=1, ge=0, le=3)
     decision_temperature: float = Field(default=0.1, ge=0, le=2)

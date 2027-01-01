@@ -40,9 +40,12 @@
     "active": true,
     "targets": ["nsis"],
     "resources": {
-      "resources/backend/sora-core.exe": "backend/sora-core.exe"
+      "resources/backend/sora-core.exe": "backend/sora-core.exe",
+      "../../docs/WINDOWS_RELEASE.md": "docs/WINDOWS_RELEASE.md",
+      "../../docs/VOICE_LICENSES_AND_CONSENT.md": "docs/VOICE_LICENSES_AND_CONSENT.md"
     },
     "windows": {
+      "webviewInstallMode": { "type": "skip" },
       "nsis": {
         "installMode": "currentUser"
       }

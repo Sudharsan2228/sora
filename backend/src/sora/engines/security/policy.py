@@ -16,26 +16,42 @@ PolicyOutcome = Literal["allow", "approval_required", "deny"]
 _RISK_ORDER: dict[RiskTier, int] = {"R0": 0, "R1": 1, "R2": 2, "R3": 3}
 
 # Capability families from the master plan and their default risk tiers.
-# Phase 2 enables only the safe workspace filesystem capabilities; every other
-# capability is default-deny until its adapter and policy ship in later phases.
+# Windows Phase 4 adapters are enabled only through the generic skills below.
+# Sensitive or mutating capabilities remain default-deny unless listed here.
 CAPABILITY_TIERS: dict[str, RiskTier] = {
     "fs.read": "R0",
     "fs.write": "R1",
     "fs.delete": "R3",
+    "window.inspect": "R0",
+    "process.inspect": "R0",
     "app.launch": "R2",
     "window.control": "R2",
     "desktop.input": "R2",
-    "terminal.exec": "R3",
+    "terminal.exec": "R2",
     "process.manage": "R2",
-    "clipboard.read": "R1",
-    "clipboard.write": "R1",
-    "screen.capture": "R1",
+    "clipboard.read": "R2",
+    "clipboard.write": "R2",
+    "screen.capture": "R2",
     "network.outbound": "R2",
     "system.settings": "R3",
     "voice.profile.write": "R1",
 }
 
-ENABLED_CAPABILITIES: frozenset[str] = frozenset({"fs.read", "fs.write", "fs.delete"})
+ENABLED_CAPABILITIES: frozenset[str] = frozenset(
+    {
+        "fs.read",
+        "fs.write",
+        "fs.delete",
+        "window.inspect",
+        "process.inspect",
+        "app.launch",
+        "terminal.exec",
+        "process.manage",
+        "clipboard.read",
+        "clipboard.write",
+        "screen.capture",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,22 +149,54 @@ class SecurityEngine:
                         code="INTERNAL_PATH_PROTECTED",
                     )
 
+        for path_field in ("workspace_path", "working_directory"):
+            raw_target = arguments.get(path_field)
+            if raw_target is None:
+                continue
+            if not isinstance(raw_target, str):
+                return PolicyDecision(
+                    outcome="deny",
+                    capability=primary,
+                    risk=risk,
+                    reason=f"'{path_field}' must be a workspace-relative string.",
+                    code="PATH_INVALID",
+                )
+            try:
+                target = resolve_inside_workspace(self.workspace_root, raw_target)
+            except WorkspacePathError as error:
+                return PolicyDecision(
+                    outcome="deny",
+                    capability=primary,
+                    risk=risk,
+                    reason=error.message,
+                    code=error.code,
+                )
+            if is_internal_path(self.workspace_root, target):
+                return PolicyDecision(
+                    outcome="deny",
+                    capability=primary,
+                    risk=risk,
+                    reason="SORA's internal workspace data is protected from Windows skills.",
+                    code="INTERNAL_PATH_PROTECTED",
+                )
+
         if expected_outcome is not None:
             outcome = (
                 expected_outcome
                 if isinstance(expected_outcome, ExpectedOutcome)
                 else ExpectedOutcome.model_validate(expected_outcome)
             )
-            try:
-                resolve_inside_workspace(self.workspace_root, outcome.path)
-            except WorkspacePathError as error:
-                return PolicyDecision(
-                    outcome="deny",
-                    capability=primary,
-                    risk=risk,
-                    reason=f"Expected-outcome path rejected: {error.message}",
-                    code=error.code,
-                )
+            if outcome.path is not None:
+                try:
+                    resolve_inside_workspace(self.workspace_root, outcome.path)
+                except WorkspacePathError as error:
+                    return PolicyDecision(
+                        outcome="deny",
+                        capability=primary,
+                        risk=risk,
+                        reason=f"Expected-outcome path rejected: {error.message}",
+                        code=error.code,
+                    )
 
         if risk in ("R2", "R3"):
             return PolicyDecision(

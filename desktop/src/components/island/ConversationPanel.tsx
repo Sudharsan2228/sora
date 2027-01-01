@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import type { SoraApi } from "../../lib/api";
 import type { TurnPhase } from "../../lib/eventReducer";
 import type { ConnectionStatus } from "../../lib/eventStream";
 import type {
@@ -19,6 +20,7 @@ import { voiceSessionHint, voiceWorkerStatusLabel } from "../../lib/voice";
 import { Composer } from "../Composer";
 import { ConnectionPill } from "../ConnectionPill";
 import { CloseIcon, MenuIcon, MicIcon, RefreshIcon, StopIcon } from "../Icons";
+import { LocalLibrary } from "../LocalLibrary";
 import { ModeSelector } from "../ModeSelector";
 import { Sidebar } from "../Sidebar";
 import { Transcript } from "../Transcript";
@@ -50,6 +52,7 @@ export interface ConversationVoice {
 }
 
 interface ConversationPanelProps {
+  api?: SoraApi | null;
   state: ConversationAgentState;
   connection: ConnectionStatus;
   health: Health | null;
@@ -100,6 +103,7 @@ function modelStatus(health: Health | null): { label: string; ready: boolean } {
  * and it grows out of the compact pill with a spring layout animation.
  */
 export function ConversationPanel({
+  api,
   state,
   connection,
   health,
@@ -130,6 +134,7 @@ export function ConversationPanel({
   onRefreshHealth,
 }: ConversationPanelProps) {
   const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const busy = state === "thinking" || state === "speaking";
   const model = modelStatus(health);
   const voiceActive = voice?.status.session.active ?? false;
@@ -191,6 +196,8 @@ export function ConversationPanel({
             {model.label}
           </span>
           <ConnectionPill status={connection} />
+          {api && <button type="button" className="mode-chip" aria-expanded={libraryOpen}
+            onClick={() => setLibraryOpen((open) => !open)}>Library</button>}
           <button
             type="button"
             className="icon-btn"
@@ -212,6 +219,8 @@ export function ConversationPanel({
           </button>
         </div>
       </header>
+
+      {api && libraryOpen && <LocalLibrary api={api} activeId={activeId} onClose={() => setLibraryOpen(false)} />}
 
       {sessionsOpen && (
         <Sidebar

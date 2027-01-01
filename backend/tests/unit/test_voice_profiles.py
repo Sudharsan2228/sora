@@ -107,6 +107,32 @@ def test_profile_audio_missing_and_hash_mismatch(tmp_path: Path) -> None:
     assert error_code(raw, tmp_path) == "VOICE_PROFILE_AUDIO_HASH"
 
 
+def test_stock_natural_voice_profile_requires_assets_and_accepts_no_reference(tmp_path: Path) -> None:
+    raw = {
+        "id": "sora_heart",
+        "name": "SORA Heart",
+        "version": 1,
+        "engine": "kokoro",
+        "checkpoint": "kokoro-v1.0-int8",
+        "language": "en",
+        "preset": "af_heart",
+        "license_note": "Kokoro-82M stock voice, Apache-2.0",
+        "consent_recorded": True,
+    }
+    assert error_code(raw, tmp_path) == "VOICE_MODEL_MISSING"
+    model_dir = tmp_path / "models" / "kokoro"
+    model_dir.mkdir(parents=True)
+    (model_dir / "kokoro-v1.0.int8.onnx").write_bytes(b"model")
+    (model_dir / "voices-v1.0.bin").write_bytes(b"voices")
+    normalised = validate_profile(raw, data_dir=tmp_path)
+    assert normalised["engine"] == "kokoro"
+    assert normalised["preset"] == "af_heart"
+    assert normalised["reference_audio_path"] == ""
+    assert error_code({**raw, "preset": "am_adam"}, tmp_path) == "VOICE_PROFILE_PRESET"
+    assert error_code({**raw, "checkpoint": "other"}, tmp_path) == "VOICE_PROFILE_PRESET"
+    assert error_code({**raw, "language": "fr"}, tmp_path) == "VOICE_PROFILE_LANGUAGE"
+
+
 async def _service(tmp_path: Path) -> tuple[Database, VoiceProfileService, EventBus]:
     db = Database(tmp_path / "sora.db")
     await db.connect()

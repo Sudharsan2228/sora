@@ -1,0 +1,55 @@
+<Window x:Class="Sora.Desktop.Views.WorkflowWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SORA · Workflows" Width="690" Height="520" MinWidth="520" MinHeight="440"
+        WindowStartupLocation="CenterScreen" Loaded="Window_Loaded">
+    <Grid x:Name="Controls" Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel>
+            <TextBlock Text="Workflows" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="Draft a read-only workflow from a workspace document, then review its exact steps before enabling it."
+                       TextWrapping="Wrap" Margin="0,4,0,7"/>
+        </StackPanel>
+        <Grid Grid.Row="1" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*"/>
+                <ColumnDefinition Width="3*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,10,0">
+                <Label Content="Workflow _ID" Target="{Binding ElementName=WorkflowId}"/>
+                <TextBox x:Name="WorkflowId" MaxLength="40" ToolTip="Example: read_project_notes"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1">
+                <Label Content="Workspace _document" Target="{Binding ElementName=DocumentPath}"/>
+                <TextBox x:Name="DocumentPath" MaxLength="260" ToolTip="Workspace-relative path, e.g. docs/setup.md"/>
+            </StackPanel>
+            <Button Grid.Column="2" Content="Draft" Click="Draft_Click" Padding="12,4"
+                    VerticalAlignment="Bottom" Margin="10,0,0,0"/>
+        </Grid>
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="2*"/>
+                <ColumnDefinition Width="3*"/>
+            </Grid.ColumnDefinitions>
+            <ListBox x:Name="Versions" DisplayMemberPath="Display" Margin="0,0,10,0"
+                     SelectionChanged="Versions_SelectionChanged" AutomationProperties.Name="Workflow versions"/>
+            <TextBox x:Name="Review" Grid.Column="1" IsReadOnly="True" TextWrapping="Wrap"
+                     VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Exact workflow review"/>
+        </Grid>
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,12,0,0">
+            <Button x:Name="EnableButton" Content="Enable this version" Click="Enable_Click" Padding="10,4"/>
+            <Button x:Name="DisableButton" Content="Disable" Click="Disable_Click" Padding="10,4" Margin="6,0,0,0"/>
+            <Button x:Name="RunButton" Content="Run" Click="Run_Click" Padding="10,4" Margin="6,0,0,0"/>
+            <Button Content="Open tasks" Click="Tasks_Click" Padding="10,4" Margin="6,0,0,0"/>
+        </StackPanel>
+        <TextBlock x:Name="Status" Grid.Row="4" Margin="0,8,0,0" MinHeight="20" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite" IsEnabled="True"/>
+    </Grid>
+</Window>

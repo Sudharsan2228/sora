@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from pathlib import Path
 from typing import Any
 
@@ -43,13 +45,14 @@ async def test_builtin_catalog_and_valid_dag_is_converted_to_trusted_steps(tmp_p
     db, registry = await _registry(tmp_path)
     try:
         catalog = {item["slug"]: item for item in registry.catalog()}
-        assert set(catalog) == {
+        assert {
             "fs.create_directory",
             "fs.delete_path",
             "fs.list_directory",
             "fs.read_text",
             "fs.write_text",
-        }
+        } <= set(catalog)
+        assert catalog["windows.launch_app"]["capabilities"] == ["app.launch"]
         assert catalog["fs.delete_path"]["idempotent"] is False
         assert catalog["fs.write_text"]["idempotent"] is True
 
@@ -234,6 +237,7 @@ async def test_invalid_plan_drafts_are_rejected_with_structured_codes(
         budgets = TaskBudgets(max_plan_steps=1) if code == "PLAN_TOO_LARGE" else TaskBudgets()
         with pytest.raises(PlanValidationError) as exc_info:
             _validate(registry, draft, budgets)
+        json.dumps(exc_info.value.details)
         assert exc_info.value.code == code, exc_info.value.message
         assert exc_info.value.message
     finally:
@@ -298,8 +302,8 @@ async def test_plan_messages_describe_skills_and_feedback(tmp_path: Path) -> Non
         # rules; a small local model otherwise omits required fields.
         system = messages[0].content
         assert '"expected_outcome" is an object' in system
-        assert '"type": "<one of the skill\'s supported_outcomes>"' in system
-        assert '"path": "<the step\'s workspace-relative path>"' in system
+        assert '"path"' in system
+        assert "terminal_probe" in system
         assert "must NOT contain any property that is not in the schema" in system
     finally:
         await db.close()
@@ -309,7 +313,7 @@ def test_plan_schema_describes_arguments_and_expected_outcome() -> None:
     schema = PlanDraft.model_json_schema()
     step_properties = schema["$defs"]["PlanStepDraft"]["properties"]
     assert "input_schema" in step_properties["arguments"]["description"]
-    assert "supported_outcomes" in step_properties["expected_outcome"]["description"]
+    assert "process_name" in step_properties["expected_outcome"]["description"]
     assert "file_contains" in step_properties["expected_outcome"]["description"]
 
 

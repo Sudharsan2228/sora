@@ -24,13 +24,17 @@ async def test_migrations_are_applied_once_and_survive_reopen(tmp_path: Path) ->
         "0001_initial",
         "0002_agent_kernel",
         "0003_voice",
+        "0004_memory",
+        "0005_workflows",
+        "0006_memory_provenance",
+        "0007_execution_budget",
     ]
     await db.execute("INSERT INTO conversations (id, title, created_at, updated_at) VALUES ('c1', 't', 'now', 'now')")
     await db.close()
 
     reopened = await _fresh_db(path)
     versions = await reopened.fetchall("SELECT version FROM schema_migrations")
-    assert len(versions) == 3
+    assert len(versions) == len(rows)
     conversation = await reopened.fetchone("SELECT * FROM conversations WHERE id = 'c1'")
     assert conversation is not None
     await reopened.close()

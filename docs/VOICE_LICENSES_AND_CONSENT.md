@@ -22,6 +22,9 @@ any of these packages.
 | F5-TTS code (`f5-tts`) | PyPI `f5-tts` 1.2.2 | MIT | `uv pip install --no-deps` at setup | No |
 | F5-TTS weights `F5TTS_v1_Base/model_1250000.safetensors` | `SWivid/F5-TTS` on Hugging Face | **CC-BY-NC-4.0 (non-commercial)** | `setup_voice_models.py`, SHA-256 `670900fd14e6c458b95da6e9ed317cdb20dbaf7a1c02ac06a05475a9d32b6a38` | No |
 | Vocos mel-24khz vocoder (`config.yaml`, `pytorch_model.bin`) | `charactr/vocos-mel-24khz` on Hugging Face | MIT | `setup_voice_models.py`, hashes pinned in the script | No |
+| Kokoro ONNX runtime (`kokoro-onnx`) | PyPI `kokoro-onnx==0.7.0` (with `onnxruntime` 1.32.0 CPU, `phonemizer`, `espeakng-loader`) | MIT (`kokoro-onnx`, `onnxruntime`; supporting packages under their own OSI licenses) | `uv pip install` at setup (installed by `setup-voice.ps1` / `setup-kokoro.ps1`) | No |
+| Kokoro stock model `kokoro-v1.0.int8.onnx` | `thewh1teagle/kokoro-onnx` release `model-files-v1.0` (Kokoro-82M) | Apache-2.0 (model and voices) | `scripts/setup-kokoro.ps1`, SHA-256 `6e742170d309016e5891a994e1ce1559c702a2ccd0075e67ef7157974f6406cb`, 92,361,271 bytes | No |
+| Kokoro stock voices `voices-v1.0.bin` | `thewh1teagle/kokoro-onnx` release `model-files-v1.0` | Apache-2.0 (model and voices) | `scripts/setup-kokoro.ps1`, SHA-256 `bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d`, 28,214,398 bytes | No |
 | PyTorch + torchaudio | `torch==2.9.1+cu130` (wheel SHA-256 `cd3232a562ad2a2699d48130255e1b24c07dfe694a40dcd24fad683c752de121`), `torchaudio==2.9.1+cu130` from the PyTorch cu130 index | PyTorch BSD-3-Clause, torchaudio BSD-2-Clause; CUDA runtime libraries in the wheel carry NVIDIA's redistributable EULA | `uv pip install` at setup | No |
 | Supporting inference packages (`transformers`, `vocos`, `x-transformers`, `accelerate`, `ema-pytorch`, `librosa`, `pydub`, `hydra-core`, `omegaconf`, `safetensors`, etc.) | PyPI | Each package's own OSI license (predominantly Apache-2.0 / MIT / BSD); see the installed distributions' metadata | `uv pip install` at setup | No |
 | Windows SAPI voice `Microsoft Zira Desktop` (spike reference only) | Windows 11 built-in speech synthesis | Microsoft OS component; used locally to render a fixed text | `scripts/prepare-voice-spike.ps1` on this machine | No |
@@ -31,13 +34,15 @@ voice environment; check the pinned model card before redistribution.
 
 ### Installed voice environment at V0 verification (2026-12-31)
 
-`voice/.venv` is Python 3.12.16 with 133 distributions. Key pins:
+`voice/.venv` is Python 3.12.16 with 133+ distributions. Key pins:
 `torch==2.9.1+cu130`, `torchaudio==2.9.1+cu130`, `numpy==2.6.0`,
 `sounddevice==0.5.6`, `soundfile==0.14.0`, `silero-vad==6.3`,
 `pywhispercpp==1.5.3`, `f5-tts==1.2.2`, `vocos==0.1.0`,
-`transformers==5.24.1`, `pydub==0.25.1`, `x-transformers==2.35.31`,
-`ema-pytorch==0.8.6`, `accelerate==1.16.0`, `librosa==1.0.1`,
-`huggingface-hub==1.33.0`, `pytest==9.2.0`, `sora-voice==0.1.0`.
+`kokoro-onnx==0.7.0`, `onnxruntime==1.32.0`, `phonemizer==3.6.0`,
+`espeakng-loader==0.2.4`, `transformers==5.24.1`, `pydub==0.25.1`,
+`x-transformers==2.35.31`, `ema-pytorch==0.8.6`, `accelerate==1.16.0`,
+`librosa==1.0.1`, `huggingface-hub==1.33.0`, `pytest==9.2.0`,
+`sora-voice==0.1.0`.
 `torchcodec` and FFmpeg are intentionally **not** installed: the V0 pipeline
 is WAV-only, and the F5 adapter serves upstream's single reference-audio
 `torchaudio.load` from `soundfile` (see below). No package from this list is
@@ -77,6 +82,15 @@ A production profile must contain:
 - At runtime the voice adapters load only local files: whisper.cpp reads
   `%LOCALAPPDATA%\SORA\models\whisper\ggml-base.en.bin`; Silero VAD's model is
   inside the installed wheel.
+- The Kokoro adapter loads only the pinned local
+  `%LOCALAPPDATA%\SORA\models\kokoro\kokoro-v1.0.int8.onnx` and
+  `voices-v1.0.bin` files through `kokoro-onnx` with
+  `CPUExecutionProvider`. `scripts/setup-kokoro.ps1` downloads them explicitly
+  at setup time, verifies the pinned SHA-256 hashes, copies them into place,
+  and writes the stock `sora_heart` profile (`preset: af_heart`, no reference
+  recording, `consent_recorded: true` documenting stock-voice provenance).
+  Missing or corrupted local assets raise `VOICE_MODEL_MISSING`; nothing is
+  fetched silently.
 - The F5 adapter resolves pinned local `checkpoint_path` and `vocoder_path`
   files under `%LOCALAPPDATA%\SORA\models\f5tts\` by default and passes them
   explicitly to upstream `F5TTS(ckpt_file=..., vocoder_local_path=...)`.
@@ -103,8 +117,17 @@ the master plan. The architecture keeps the engine replaceable: the
 `checkpoint_path` / `vocoder_path` settings let SORA switch to differently
 licensed F5-TTS weights or another local engine without changing Core.
 
+The natural stock voice path uses **Kokoro** (`kokoro-onnx==0.7.0`) with
+Apache-2.0 weights and the stock `af_heart` preset. It does not clone or require
+a human reference recording, avoiding the F5-TTS non-commercial weight issue for
+the default local voice. Custom F5 profiles remain available and remain subject
+to the warning above.
+
 ## Phase 8 follow-up
 
 Before packaging, the installer must ship third-party notices covering every
 dependency in `backend/.venv`, `desktop`, and (if voice is bundled) the voice
-stack, and must not bundle CC-BY-NC weights by default.
+stack, and must not bundle CC-BY-NC weights by default. The current WPF
+installer bundles neither the Voice Worker environment nor Kokoro/F5 model
+assets; those are provisioned explicitly by the user with the setup scripts
+above, and the installer ships the Core notices plus the voice licensing guide.

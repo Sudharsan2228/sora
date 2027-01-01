@@ -16,6 +16,7 @@ _SENSITIVE_KEY_PARTS = (
     "credential",
     "private_key",
     "cookie",
+    "clipboard",
 )
 _BEARER_PATTERN = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+")
 REDACTED = "[redacted]"

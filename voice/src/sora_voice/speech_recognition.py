@@ -9,6 +9,7 @@ WAV input.
 
 from __future__ import annotations
 
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,77 +106,86 @@ class WhisperCppTranscriber:
         self.language = language
         self._model = None
         self.load_seconds = 0.0
+        # whisper.cpp contexts and their ggml backend schedulers are not
+        # thread-safe. A partial transcript running concurrently with the final
+        # transcript used to abort the worker with GGML_ASSERT(!sched->is_alloc)
+        # / access violation, so every native load/transcribe/close is
+        # serialized through this re-entrant lock.
+        self._lock = threading.RLock()
 
     @property
     def loaded(self) -> bool:
         return self._model is not None
 
     def load(self) -> None:
-        if self._model is not None:
-            return
-        try:
-            from pywhispercpp.model import Model
-        except Exception as error:  # pragma: no cover - environment specific
-            raise SpeechRecognitionError(
-                f"pywhispercpp is not available: {error}"
-            ) from error
-        started = time.perf_counter()
-        try:
-            self._model = Model(
-                str(self.model_path),
-                n_threads=self.n_threads,
-                print_progress=False,
-                print_realtime=False,
-                print_timestamps=False,
-                redirect_whispercpp_logs_to=None,
-            )
-        except Exception as error:
-            raise SpeechRecognitionError(
-                f"Could not load whisper.cpp model {self.model_path}: {error}"
-            ) from error
-        self.load_seconds = time.perf_counter() - started
+        with self._lock:
+            if self._model is not None:
+                return
+            try:
+                from pywhispercpp.model import Model
+            except Exception as error:  # pragma: no cover - environment specific
+                raise SpeechRecognitionError(
+                    f"pywhispercpp is not available: {error}"
+                ) from error
+            started = time.perf_counter()
+            try:
+                self._model = Model(
+                    str(self.model_path),
+                    n_threads=self.n_threads,
+                    print_progress=False,
+                    print_realtime=False,
+                    print_timestamps=False,
+                    redirect_whispercpp_logs_to=None,
+                )
+            except Exception as error:
+                raise SpeechRecognitionError(
+                    f"Could not load whisper.cpp model {self.model_path}: {error}"
+                ) from error
+            self.load_seconds = time.perf_counter() - started
 
     def transcribe_file(self, path: str | Path) -> Transcript:
         audio, _ = load_audio_16k(path)
         return self.transcribe(audio, sample_rate=WHISPER_SAMPLE_RATE)
 
     def transcribe(self, audio: np.ndarray, sample_rate: int = WHISPER_SAMPLE_RATE) -> Transcript:
-        self.load()
-        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
-        if samples.size == 0:
-            raise SpeechRecognitionError("Cannot transcribe empty audio.")
-        if sample_rate != WHISPER_SAMPLE_RATE:
-            samples = resample_linear(samples, int(sample_rate), WHISPER_SAMPLE_RATE)
-        audio_seconds = samples.size / float(WHISPER_SAMPLE_RATE)
-        started = time.perf_counter()
-        try:
-            raw_segments = self._model.transcribe(
-                np.ascontiguousarray(samples),
-                language=self.language,
-                no_context=True,
-                single_segment=False,
-            )
-        except Exception as error:
-            raise SpeechRecognitionError(f"whisper.cpp transcription failed: {error}") from error
-        elapsed = time.perf_counter() - started
-        segments: list[TranscriptSegment] = []
-        for segment in raw_segments:
-            # pywhispercpp timestamps are in 10 ms units.
-            segments.append(
-                TranscriptSegment(
-                    start_seconds=float(segment.t0) / 100.0,
-                    end_seconds=float(segment.t1) / 100.0,
-                    text=str(segment.text).strip(),
+        with self._lock:
+            self.load()
+            samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+            if samples.size == 0:
+                raise SpeechRecognitionError("Cannot transcribe empty audio.")
+            if sample_rate != WHISPER_SAMPLE_RATE:
+                samples = resample_linear(samples, int(sample_rate), WHISPER_SAMPLE_RATE)
+            audio_seconds = samples.size / float(WHISPER_SAMPLE_RATE)
+            started = time.perf_counter()
+            try:
+                raw_segments = self._model.transcribe(
+                    np.ascontiguousarray(samples),
+                    language=self.language,
+                    no_context=True,
+                    single_segment=False,
                 )
+            except Exception as error:
+                raise SpeechRecognitionError(f"whisper.cpp transcription failed: {error}") from error
+            elapsed = time.perf_counter() - started
+            segments: list[TranscriptSegment] = []
+            for segment in raw_segments:
+                # pywhispercpp timestamps are in 10 ms units.
+                segments.append(
+                    TranscriptSegment(
+                        start_seconds=float(segment.t0) / 100.0,
+                        end_seconds=float(segment.t1) / 100.0,
+                        text=str(segment.text).strip(),
+                    )
+                )
+            text = " ".join(segment.text for segment in segments if segment.text).strip()
+            return Transcript(
+                text=text,
+                segments=tuple(segments),
+                audio_seconds=audio_seconds,
+                elapsed_seconds=elapsed,
+                model_path=str(self.model_path),
             )
-        text = " ".join(segment.text for segment in segments if segment.text).strip()
-        return Transcript(
-            text=text,
-            segments=tuple(segments),
-            audio_seconds=audio_seconds,
-            elapsed_seconds=elapsed,
-            model_path=str(self.model_path),
-        )
 
     def close(self) -> None:
-        self._model = None
+        with self._lock:
+            self._model = None

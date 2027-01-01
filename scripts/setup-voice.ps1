@@ -61,7 +61,7 @@ try {
         "matplotlib", "pydub", "pypinyin<=0.54.0", "rjieba", "safetensors",
         "torchdiffeq", "tqdm", "transformers", "transformers-stream-generator",
         "unidecode", "vocos", "x-transformers", "ema-pytorch", "datasets",
-        "wandb", "omegaconf", "huggingface-hub"
+        "wandb", "omegaconf", "huggingface-hub", "kokoro-onnx>=0.7,<0.8"
     )
     uv pip install --python $python @packages
     if ($LASTEXITCODE -ne 0) { throw "Voice dependency install failed." }
@@ -80,6 +80,9 @@ try {
         Write-Host "[voice] Downloading whisper.cpp base.en and F5-TTS weights (one time)..."
         & $python benchmarks\setup_voice_models.py
         if ($LASTEXITCODE -ne 0) { throw "Voice model setup failed." }
+        Write-Host "[voice] Provisioning the natural local Kokoro stock voice..."
+        & (Join-Path $PSScriptRoot "setup-kokoro.ps1") -VoicePython $venvPython
+        if ($LASTEXITCODE -ne 0) { throw "Kokoro voice setup failed." }
     }
 } finally {
     Pop-Location

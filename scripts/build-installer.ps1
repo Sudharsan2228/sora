@@ -59,6 +59,11 @@ New-Item -ItemType Directory -Force -Path (Join-Path $dist "backend") | Out-Null
 Copy-Item -Force $exe (Join-Path $dist "SORA.exe")
 Copy-Item -Force $installer.FullName (Join-Path $dist "SORA_Setup.exe")
 Copy-Item -Force $sidecar (Join-Path $dist "backend\sora-core.exe")
+$releaseDocs = Join-Path $dist "docs"
+New-Item -ItemType Directory -Force -Path $releaseDocs | Out-Null
+foreach ($name in @("WINDOWS_RELEASE.md", "VOICE_LICENSES_AND_CONSENT.md")) {
+    Copy-Item -Force (Join-Path (Join-Path $root "docs") $name) $releaseDocs
+}
 
 $exeMb = [math]::Round((Get-Item (Join-Path $dist "SORA.exe")).Length / 1MB, 1)
 $setupMb = [math]::Round((Get-Item (Join-Path $dist "SORA_Setup.exe")).Length / 1MB, 1)

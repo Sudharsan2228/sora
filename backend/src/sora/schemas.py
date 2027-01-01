@@ -148,6 +148,7 @@ class PlanOut(BaseModel):
 
 
 class TaskOut(BaseModel):
+    workflow_ref: str | None = None
     id: str
     conversation_id: str
     turn_id: str
@@ -283,6 +284,7 @@ class VoiceProfileOut(BaseModel):
     reference_audio_path: str
     reference_audio_sha256: str
     reference_text: str
+    preset: str | None = None
     speed: float = 1.0
     generation_settings: dict[str, Any] = Field(default_factory=dict)
     style_variants: dict[str, Any] = Field(default_factory=dict)

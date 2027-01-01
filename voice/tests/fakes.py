@@ -253,7 +253,7 @@ class Harness:
             source_factory=lambda _c: self.source,
             vad_factory=lambda: self.vad,
             transcriber_factory=lambda: self.transcriber,
-            synthesizer_factory=lambda: self.synthesizer,
+            synthesizer_factory=lambda _profile: self.synthesizer,
             output_factory=lambda _c: self.output,
             data_root=tmp_path,
             device_lister=lambda: {

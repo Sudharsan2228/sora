@@ -75,8 +75,8 @@ export function Composer({ value, onChange, onSubmit, busy, sending, maxChars }:
       <div className="composer__meta">
         <span className="composer__hint">
           <LockIcon />
-          Tasks are limited to approval-gated workspace file skills — voice and full computer
-          control are not enabled in this build.
+          Workspace tasks and selected Windows actions are available; sensitive actions require
+          approval. Keyboard and mouse automation remain disabled.
         </span>
         <span className={`composer__count${tooLong ? " composer__count--over" : ""}`}>
           {value.length.toLocaleString()} / {maxChars.toLocaleString()}

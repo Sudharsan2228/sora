@@ -61,6 +61,15 @@ class SystemInfoOut(BaseModel):
     max_user_message_chars: int
 
 
+class ForegroundWindowOut(BaseModel):
+    """Short-lived, authenticated observation; never persisted by this route."""
+
+    title: str = Field(max_length=512)
+    process_id: int | None = None
+    process_name: str | None = Field(default=None, max_length=260)
+    observed_at: str
+
+
 class ApprovalDecisionRequest(BaseModel):
     decision: Literal["approved", "rejected"]
 

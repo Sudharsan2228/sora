@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-SUPPORTED_ENGINES = ("f5_tts",)
+SUPPORTED_ENGINES = ("f5_tts", "kokoro")
 _ID_PATTERN = re.compile(r"^[a-z][a-z0-9_\-]{1,63}$")
 _REQUIRED_FIELDS = (
     "id",
@@ -25,9 +25,6 @@ _REQUIRED_FIELDS = (
     "engine",
     "checkpoint",
     "language",
-    "reference_audio_path",
-    "reference_audio_sha256",
-    "reference_text",
     "license_note",
 )
 
@@ -73,6 +70,7 @@ class VoiceProfile:
     reference_audio_path: str
     reference_audio_sha256: str
     reference_text: str
+    preset: str | None = None
     speed: float = 1.0
     generation_settings: dict[str, Any] = field(default_factory=dict)
     style_variants: dict[str, str | None] = field(default_factory=dict)
@@ -164,14 +162,21 @@ def parse_profile(
     name = _require_string(raw, "name")
     checkpoint = _require_string(raw, "checkpoint")
     language = _require_string(raw, "language")
-    reference_audio_path = _require_string(raw, "reference_audio_path")
-    expected_sha = _require_string(raw, "reference_audio_sha256").lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
-        raise VoiceProfileError(
-            "VOICE_PROFILE_HASH",
-            "Profile field 'reference_audio_sha256' must be a 64-character hex SHA-256.",
-        )
-    reference_text = _require_string(raw, "reference_text")
+    preset = None
+    reference_audio_path = expected_sha = reference_text = ""
+    if engine == "f5_tts":
+        reference_audio_path = _require_string(raw, "reference_audio_path")
+        expected_sha = _require_string(raw, "reference_audio_sha256").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+            raise VoiceProfileError(
+                "VOICE_PROFILE_HASH",
+                "Profile field 'reference_audio_sha256' must be a 64-character hex SHA-256.",
+            )
+        reference_text = _require_string(raw, "reference_text")
+    else:
+        preset = _require_string(raw, "preset")
+        if checkpoint != "kokoro-v1.0-int8" or preset != "af_heart" or language.casefold() != "en":
+            raise VoiceProfileError("VOICE_PROFILE_PRESET", "Choose the supported Kokoro English stock voice and checkpoint.")
     license_note = _require_string(raw, "license_note")
     consent = raw.get("consent_recorded", False)
     if consent is not True:
@@ -202,11 +207,12 @@ def parse_profile(
         )
 
     root = Path(data_root) if data_root is not None else default_data_root()
-    reference = Path(reference_audio_path)
-    if not reference.is_absolute():
-        reference = root / reference
-    reference = reference.resolve()
-    if verify_audio:
+    if engine == "kokoro" and verify_audio:
+        model_dir = root / "models" / "kokoro"
+        if not all((model_dir / name).is_file() for name in ("kokoro-v1.0.int8.onnx", "voices-v1.0.bin")):
+            raise VoiceProfileError("VOICE_MODEL_MISSING", "Install the local Kokoro voice assets first.")
+    reference = (root / reference_audio_path).resolve() if reference_audio_path else None
+    if verify_audio and reference is not None:
         if not reference.is_file():
             raise VoiceProfileError(
                 "VOICE_PROFILE_AUDIO_MISSING",
@@ -230,6 +236,7 @@ def parse_profile(
         reference_audio_path=reference_audio_path,
         reference_audio_sha256=expected_sha,
         reference_text=reference_text,
+        preset=preset,
         speed=float(speed),
         generation_settings=dict(generation_settings),
         style_variants=dict(style_variants),

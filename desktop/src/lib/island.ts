@@ -35,6 +35,7 @@ export type IslandPresentation =
   | "hidden"
   | "boot"
   | "boot-error"
+  | "compact"
   | "listening"
   | "conversation"
   | "task"
@@ -71,13 +72,18 @@ export function isDismissable(state: AgentState): boolean {
 }
 
 /** Decide which island surface is shown for the current presence and boot state. */
-export function islandPresentation(presence: Presence, boot: BootState): IslandPresentation {
+export function islandPresentation(
+  presence: Presence,
+  boot: BootState,
+  conversationExpanded = false,
+): IslandPresentation {
   if (boot === "loading") return "boot";
   if (boot === "error") return "boot-error";
   switch (presence.state) {
     case "dormant":
       return "hidden";
     case "activated":
+      return conversationExpanded ? "conversation" : "compact";
     case "thinking":
     case "speaking":
       return "conversation";
@@ -184,6 +190,7 @@ export function parseTaskDetail(detail: Record<string, unknown>): TaskDetail | n
     }
   }
   return {
+    ...(typeof task.id === "string" ? { id: task.id } : {}),
     objective: task.objective,
     skill: typeof task.skill === "string" && task.skill.trim() ? task.skill : null,
     steps,
@@ -201,6 +208,9 @@ export function parseApprovalDetail(detail: Record<string, unknown>): ApprovalDe
     title: typeof approval.title === "string" ? approval.title : "SORA is requesting permission",
     summary: typeof approval.summary === "string" ? approval.summary : "",
     risk: typeof approval.risk === "string" ? approval.risk : null,
+    capability: typeof approval.capability === "string" ? approval.capability : null,
+    arguments: isRecord(approval.arguments) ? approval.arguments : {},
+    expiresAt: typeof approval.expires_at === "string" ? approval.expires_at : null,
   };
 }
 

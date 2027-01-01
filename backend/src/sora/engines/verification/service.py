@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -82,6 +83,65 @@ class VerificationService:
                 return VerificationResult("uncertain", evidence)
             checks.append("expected text not found in observed file content")
             return VerificationResult("failed", evidence)
+
+        if expected.type == "foreground_window_observed":
+            checks.append("foreground window identity observed")
+            return VerificationResult(
+                "verified" if payload.get("accessible") is True else "uncertain", evidence
+            )
+        if expected.type == "process_list_observed":
+            checks.append("bounded process list observed")
+            return VerificationResult(
+                "verified" if isinstance(payload.get("processes"), list) else "uncertain",
+                evidence,
+            )
+        if expected.type in ("process_running", "process_stopped"):
+            running = payload.get("running")
+            want_running = expected.type == "process_running"
+            checks.append(
+                f"process {expected.process_name}: expected {'running' if want_running else 'stopped'}"
+            )
+            return VerificationResult(
+                "verified" if running is want_running else "failed", evidence
+            )
+        if expected.type == "terminal_exit_code":
+            checks.append("fresh read-only terminal probe returned expected code")
+            matched = (
+                payload.get("probe") == expected.terminal_probe
+                and payload.get("return_code") == expected.return_code
+                and payload.get("timed_out") is False
+            )
+            return VerificationResult("verified" if matched else "failed", evidence)
+        if expected.type == "clipboard_observed":
+            checks.append("clipboard text was freshly observed")
+            return VerificationResult(
+                "verified"
+                if isinstance(payload.get("sha256"), str)
+                and isinstance(payload.get("length"), int)
+                else "uncertain",
+                evidence,
+            )
+        if expected.type == "clipboard_matches":
+            checks.append("clipboard text matches expected value")
+            expected_hash = (
+                hashlib.sha256(expected.text.encode("utf-8")).hexdigest()
+                if expected.text is not None
+                else None
+            )
+            return VerificationResult(
+                "verified" if payload.get("sha256") == expected_hash else "failed",
+                evidence,
+            )
+        if expected.type == "screenshot_captured":
+            checks.append("private PNG artifact exists and has a PNG signature")
+            matched = payload.get("exists") is True and payload.get("png_valid") is True
+            return VerificationResult("verified" if matched else "failed", evidence)
+        if expected.type == "ui_controls_observed":
+            checks.append("foreground UI Automation tree is accessible")
+            matched = payload.get("accessible") is True and isinstance(
+                payload.get("elements"), list
+            )
+            return VerificationResult("verified" if matched else "uncertain", evidence)
 
         checks.append(f"unsupported expected outcome type: {expected.type}")
         return VerificationResult("uncertain", evidence)

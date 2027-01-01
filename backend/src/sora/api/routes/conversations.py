@@ -92,6 +92,7 @@ async def create_message(
             details={"limit": limit, "length": len(content)},
         )
 
+    services.power.require_interaction_allowed()
     turn_id = new_id("trn")
     try:
         user_message = await services.repository.add_user_message(

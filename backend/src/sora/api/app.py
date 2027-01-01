@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sora import __version__
-from sora.api.routes import agent, conversations, events, presence, system, voice
+from sora.api.routes import agent, conversations, events, memory, presence, system, voice, workflows
 from sora.config import Settings
 from sora.conversation.service import TurnService
 from sora.core.errors import SoraError
@@ -20,8 +20,12 @@ from sora.core.ids import new_id
 from sora.engines.cognitive.personality import PersonalityController
 from sora.engines.cognitive.structured import StructuredGenerator
 from sora.engines.execution.gateway import ExecutionGateway
+from sora.engines.memory import MemoryStore
 from sora.engines.orchestration.orchestrator import Orchestrator
 from sora.engines.perception.service import PerceptionService
+from sora.engines.skills.windows import WindowsSkillAdapters
+from sora.engines.skills.workflows import WorkflowStore
+from sora.presence.power import PowerCoordinator
 from sora.engines.planning.planner import Planner
 from sora.engines.security.audit import AuditLogger
 from sora.engines.security.policy import SecurityEngine
@@ -92,6 +96,7 @@ async def lifespan(app: FastAPI):
         think=settings.model_thinking,
         num_ctx=settings.model_num_ctx,
         num_gpu=settings.model_num_gpu,
+        exclusive=settings.model_exclusive,
     )
     try:
         events = EventBus(db)
@@ -110,14 +115,26 @@ async def lifespan(app: FastAPI):
         workspace_root = settings.workspace_path
         workspace_root.mkdir(parents=True, exist_ok=True)
         tasks_repository = TaskRepository(db)
+        windows_adapters = WindowsSkillAdapters()
         skills = SkillRegistry(db)
-        await skills.register_builtins()
+        await skills.register_builtins(windows_adapters)
         security = SecurityEngine(workspace_root)
         audit = AuditLogger(db)
-        perception = PerceptionService(workspace_root)
+        windows = windows_adapters.foreground
+        perception = PerceptionService(
+            workspace_root,
+            windows=windows_adapters.foreground,
+            processes=windows_adapters.processes,
+            data_dir=settings.data_dir,
+            terminal=windows_adapters.terminal,
+            clipboard=windows_adapters.clipboard,
+            ui_automation=windows_adapters.ui_automation,
+        )
         verification = VerificationService()
         executor = ExecutionGateway()
         planner = Planner(structured, temperature=settings.planner_temperature)
+        memory_store = MemoryStore(db, model=settings.memory_embedding_model, embed=provider.embed_memory)
+        workflow_store = WorkflowStore(db, skills, security, structured, workspace_root)
         orchestrator = Orchestrator(
             tasks=tasks_repository,
             conversations=repository,
@@ -132,6 +149,8 @@ async def lifespan(app: FastAPI):
             presence=presence_service,
             workspace_root=workspace_root,
             data_dir=settings.data_dir,
+            memory=memory_store,
+            workflow_check=workflow_store.check_step,
         )
         # Phase 3: voice worker is spawned lazily on first voice command.
         voice_profile_repository = VoiceProfileRepository(db)
@@ -160,6 +179,7 @@ async def lifespan(app: FastAPI):
             personality=personality,
             presence=presence_service,
             orchestrator=orchestrator,
+            memory=memory_store,
             voice=voice_service,
         )
         voice_service.attach_turns(turns)
@@ -178,6 +198,7 @@ async def lifespan(app: FastAPI):
             security=security,
             audit=audit,
             perception=perception,
+            windows=windows,
             verification=verification,
             executor=executor,
             planner=planner,
@@ -187,6 +208,9 @@ async def lifespan(app: FastAPI):
             voice_sessions=voice_sessions,
             voice_settings=voice_settings,
             voice=voice_service,
+            power=PowerCoordinator(provider, voice_service, turns, orchestrator),
+            memory=memory_store,
+            workflows=workflow_store,
         )
         # Phase 2: tasks interrupted by a crash/restart enter `recovering`.
         await orchestrator.recover_interrupted_tasks()
@@ -221,7 +245,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
 
@@ -277,6 +301,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(presence.router, prefix="/api/v1")
     app.include_router(events.router, prefix="/api/v1")
     app.include_router(agent.router, prefix="/api/v1")
+    app.include_router(memory.router, prefix="/api/v1")
+    app.include_router(workflows.router, prefix="/api/v1")
     app.include_router(voice.router, prefix="/api/v1")
 
     return app

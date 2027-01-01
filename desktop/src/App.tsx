@@ -6,6 +6,7 @@ import { ConversationPanel } from "./components/island/ConversationPanel";
 import { DynamicIsland } from "./components/island/DynamicIsland";
 import { ErrorPanel, PresenceErrorPanel } from "./components/island/ErrorPanel";
 import { ListeningPill } from "./components/island/ListeningPill";
+import { ReadyPill } from "./components/island/ReadyPill";
 import { SoraMark } from "./components/island/SoraMark";
 import { TaskExecutionPanel } from "./components/island/TaskPanel";
 import { resolveRuntimeConfig, SoraApi, SoraApiError, toTurnError } from "./lib/api";
@@ -123,6 +124,7 @@ export default function App() {
 
   const [presence, setPresence] = useState<Presence>(INITIAL_PRESENCE);
   const presenceRef = useRef<Presence>(INITIAL_PRESENCE);
+  const [conversationExpanded, setConversationExpanded] = useState(false);
 
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -145,7 +147,7 @@ export default function App() {
   const selectionSeqRef = useRef(0);
   const islandRef = useRef<HTMLDivElement | null>(null);
 
-  const presentation = islandPresentation(presence, bootState);
+  const presentation = islandPresentation(presence, bootState, conversationExpanded);
   useIslandWindow(islandRef, presentation);
 
   // Apply a presence snapshot, ignoring HTTP responses that are older than the
@@ -250,6 +252,16 @@ export default function App() {
         const [healthData, info] = await waitForCore(client, config.managed === true, () => cancelled);
         if (cancelled) return;
 
+        // Native launches (including Windows startup) should leave the compact
+        // ready island on the desktop rather than requiring a separate wake.
+        if (isTauriRuntime()) {
+          let startupPresence = presenceFromWire(await client.getPresence());
+          if (isActivatable(startupPresence.state)) {
+            startupPresence = presenceFromWire(await client.activatePresence());
+          }
+          adoptPresence(startupPresence);
+        }
+
         let list = await client.listConversations();
         let active: ConversationDetail;
         if (list.length === 0) {
@@ -314,7 +326,7 @@ export default function App() {
         streamRef.current = null;
       }
     };
-  }, [bootNonce, handleStreamEvent, resetPresence]);
+  }, [adoptPresence, bootNonce, handleStreamEvent, resetPresence]);
 
   // Keep the model health indicator fresh while the app is open.
   useEffect(() => {
@@ -343,12 +355,23 @@ export default function App() {
     if (!client || !isActivatable(presenceRef.current.state)) return;
     try {
       const out = await client.activatePresence();
+      setConversationExpanded(false);
       adoptPresence(presenceFromWire(out));
       setShellError(null);
     } catch (error) {
       setShellError(toTurnError(error).message);
     }
   }, [adoptPresence]);
+
+  const openConversation = useCallback(async () => {
+    if (isActivatable(presenceRef.current.state)) {
+      await activate();
+    }
+    if (presenceRef.current.state === "activated") {
+      setConversationExpanded(true);
+      void focusIslandWindow();
+    }
+  }, [activate]);
 
   const dismiss = useCallback(async () => {
     const client = apiRef.current;
@@ -368,11 +391,12 @@ export default function App() {
     if (isActivatable(state)) {
       void activate();
     } else if (state === "activated") {
-      void dismiss();
+      if (conversationExpanded) void dismiss();
+      else setConversationExpanded(true);
     } else {
       void focusIslandWindow();
     }
-  }, [activate, dismiss]);
+  }, [activate, conversationExpanded, dismiss]);
 
   // Tray intents: Wake activates when idle (or just focuses a busy/ready
   // island); Hide minimizes only when the core allows dismissal.
@@ -416,6 +440,11 @@ export default function App() {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (presenceRef.current.state === "activated" && conversationExpanded) {
+          event.preventDefault();
+          setConversationExpanded(false);
+          return;
+        }
         if (isDismissable(presenceRef.current.state)) {
           event.preventDefault();
           void dismiss();
@@ -441,7 +470,7 @@ export default function App() {
       cleanup?.();
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [dismiss, handleHotkey]);
+  }, [conversationExpanded, dismiss, handleHotkey]);
 
   // -- conversation actions ---------------------------------------------------
 
@@ -850,7 +879,18 @@ export default function App() {
       break;
 
     case "pill":
-      content = <CompletedPill onOpen={() => void activate()} />;
+      content = <CompletedPill onOpen={() => void openConversation()} />;
+      break;
+
+    case "compact":
+      content = (
+        <ReadyPill
+          onOpen={() => {
+            setConversationExpanded(true);
+            void focusIslandWindow();
+          }}
+        />
+      );
       break;
 
     case "error": {
@@ -859,7 +899,7 @@ export default function App() {
         <PresenceErrorPanel
           error={error}
           hint={recoveryHint(error, health?.model.runtime_reachable ?? null)}
-          onOpenConversation={() => void activate()}
+          onOpenConversation={() => void openConversation()}
           onDismiss={() => void dismiss()}
         />
       );
@@ -867,7 +907,7 @@ export default function App() {
     }
 
     case "task":
-      content = <TaskExecutionPanel task={parseTaskDetail(presence.detail)} />;
+      content = <TaskExecutionPanel task={parseTaskDetail(presence.detail)} api={api} />;
       break;
 
     case "approval": {
@@ -897,6 +937,7 @@ export default function App() {
           : "activated";
       content = (
         <ConversationPanel
+          api={api}
           state={conversationState}
           connection={connection}
           health={health}

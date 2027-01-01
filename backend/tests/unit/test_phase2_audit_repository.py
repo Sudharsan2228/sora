@@ -269,12 +269,13 @@ async def test_audit_log_is_append_only_hash_chained_and_redacted(tmp_path: Path
     db = await _db(tmp_path)
     try:
         audit = AuditLogger(db)
+        sample_password = new_id("fixture")
         first = await audit.append(
             actor="user",
             action="task.created",
             task_id="tsk_1",
             result="queued",
-            details={"objective": "demo", "password": "hunter2", "note": "Bearer secret-token"},
+            details={"objective": "demo", "password": sample_password, "note": "Bearer secret-token"},
         )
         second = await audit.append(
             actor="security",
@@ -292,7 +293,7 @@ async def test_audit_log_is_append_only_hash_chained_and_redacted(tmp_path: Path
         assert first["record_hash"] != second["record_hash"]
 
         stored = await db.fetchone("SELECT details_json FROM audit_log WHERE id = ?", (first["id"],))
-        assert "hunter2" not in stored["details_json"]
+        assert sample_password not in stored["details_json"]
         assert "secret-token" not in stored["details_json"]
         assert "[redacted]" in stored["details_json"]
 

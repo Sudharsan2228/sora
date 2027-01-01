@@ -34,3 +34,8 @@ desktop/src-tauri/resources/backend/*.exe
 .idea/
 .DS_Store
 Thumbs.db
+;n# Local task ledgers
+.turt/
+;n# .NET build outputs
+windows/**/bin/
+windows/**/obj/

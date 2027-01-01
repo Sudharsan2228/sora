@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 
 from fixtures.fake_ollama import (
     FakeOllama,
@@ -21,6 +23,7 @@ from helpers import (
 
 from sora.config import Settings
 from sora.engines.cognitive.personality import STYLE_DIRECTIVES
+from sora.engines.perception.windows import ForegroundWindow, WindowsPerceptionUnavailable
 
 
 async def test_health_is_public_and_reports_model_state(make_settings, fake_ollama: FakeOllama) -> None:
@@ -42,6 +45,8 @@ async def test_protected_routes_require_bearer_token(make_settings) -> None:
         for method, path in [
             ("get", "/api/v1/conversations"),
             ("get", "/api/v1/system/info"),
+            ("get", "/api/v1/system/foreground-window"),
+            ("get", f"/api/v1/artifacts/screenshots/{'a' * 32}"),
             ("get", "/api/v1/models"),
             ("post", "/api/v1/models/probe"),
             ("get", "/api/v1/tasks"),
@@ -71,7 +76,7 @@ async def test_system_info_reports_voice_mvp_limits(make_settings) -> None:
         assert info.status_code == 200
         body = info.json()
         assert body["app"] == "SORA"
-        assert body["phase"] == "voice_mvp"
+        assert body["phase"] == "windows_control_in_progress"
         assert body["task_execution_enabled"] is True
         assert body["voice_enabled"] is True
         assert body["max_user_message_chars"] == 8000
@@ -83,6 +88,74 @@ async def test_system_info_reports_voice_mvp_limits(make_settings) -> None:
         model_body = models.json()
         assert model_body["model_available"] is True
         assert model_body["installed_models"] == ["qwen3.5:4b"]
+
+
+async def test_foreground_window_is_protected_and_returns_bounded_observation(make_settings) -> None:
+    async with run_app(make_settings()) as h:
+        class FakeWindowObserver:
+            async def observe(self) -> ForegroundWindow:
+                return ForegroundWindow(
+                    title="SORA - Workspace",
+                    process_id=1234,
+                    process_name="notepad.exe",
+                )
+
+        h.app.state.services.windows = FakeWindowObserver()
+        response = await h.client.get("/api/v1/system/foreground-window", headers=AUTH)
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["title"] == "SORA - Workspace"
+        assert body["process_id"] == 1234
+        assert body["process_name"] == "notepad.exe"
+        assert body["observed_at"].endswith("Z")
+
+
+async def test_foreground_window_reports_unsupported_host(make_settings) -> None:
+    async with run_app(make_settings()) as h:
+        class UnavailableWindowObserver:
+            async def observe(self) -> ForegroundWindow:
+                raise WindowsPerceptionUnavailable("Foreground-window inspection requires Windows.")
+
+        h.app.state.services.windows = UnavailableWindowObserver()
+        response = await h.client.get("/api/v1/system/foreground-window", headers=AUTH)
+
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "WINDOW_OBSERVATION_UNAVAILABLE"
+
+
+async def test_screenshot_artifact_route_is_authenticated_and_expires(make_settings) -> None:
+    settings = make_settings()
+    async with run_app(settings) as h:
+        artifact_id = "a" * 32
+        artifact_path = (
+            settings.data_dir / "artifacts" / "screenshots" / f"{artifact_id}.png"
+        )
+        artifact_path.parent.mkdir(parents=True, exist_ok=True)
+        png = b"\x89PNG\r\n\x1a\nphase4-test"
+        artifact_path.write_bytes(png)
+
+        response = await h.client.get(
+            f"/api/v1/artifacts/screenshots/{artifact_id}", headers=AUTH
+        )
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/png"
+        assert response.content == png
+
+        unauthorized = await h.client.get(
+            f"/api/v1/artifacts/screenshots/{artifact_id}"
+        )
+        assert unauthorized.status_code == 401
+
+        expired_id = "b" * 32
+        expired_path = artifact_path.with_name(f"{expired_id}.png")
+        expired_path.write_bytes(png)
+        old_time = time.time() - 86_401
+        os.utime(expired_path, (old_time, old_time))
+        expired = await h.client.get(
+            f"/api/v1/artifacts/screenshots/{expired_id}", headers=AUTH
+        )
+        assert expired.status_code == 404
 
 
 async def test_model_probe_endpoint(make_settings, fake_ollama: FakeOllama) -> None:

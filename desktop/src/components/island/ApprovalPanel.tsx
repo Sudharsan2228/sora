@@ -68,6 +68,21 @@ export function ApprovalPanel({
             {summary}
           </p>
         )}
+        {approval?.capability && (
+          <p className="approval-panel__scope" data-testid="approval-capability">
+            Capability · {approval.capability}
+          </p>
+        )}
+        {approval?.arguments && Object.keys(approval.arguments).length > 0 && (
+          <pre className="approval-panel__scope" data-testid="approval-arguments">
+            {JSON.stringify(approval.arguments, null, 2)}
+          </pre>
+        )}
+        {approval?.expiresAt && (
+          <p className="approval-panel__scope" data-testid="approval-expiry">
+            Expires · {approval.expiresAt}
+          </p>
+        )}
         {error && (
           <p className="approval-panel__error" role="alert" data-testid="approval-error">
             {error}

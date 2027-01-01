@@ -1,0 +1,109 @@
+<Window x:Class="Sora.Desktop.Views.VoiceWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SORA · Voice setup" Width="720" Height="670" MinWidth="560" MinHeight="540"
+        WindowStartupLocation="CenterScreen" Loaded="Window_Loaded">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,10">
+            <TextBlock Text="Voice setup" FontSize="22" FontWeight="SemiBold"/>
+            <TextBlock Text="Choose the local voice, microphone and playback devices. Changes apply to the next voice session unless noted."
+                       TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+
+        <Border Grid.Row="1" Background="#FFF3F4F6" CornerRadius="6" Padding="10,8" Margin="0,0,0,10">
+            <TextBlock x:Name="Summary" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"
+                       Text="Reading local voice status…"/>
+        </Border>
+
+        <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="SetupPanel">
+                <GroupBox Header="Permission and devices" Padding="8">
+                    <StackPanel>
+                        <CheckBox x:Name="MicAllowed" Content="Allow microphone for SORA conversation sessions"
+                                  Checked="MicAllowed_Changed" Unchecked="MicAllowed_Changed" Margin="0,0,0,6"/>
+                        <TextBlock Text="Microphone permission is off by default. SORA asks before using audio hardware."
+                                   TextWrapping="Wrap" Opacity="0.75" Margin="0,0,0,8"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,8,0">
+                                <Label Content="_Input microphone" Target="{Binding ElementName=InputDevice}"/>
+                                <ComboBox x:Name="InputDevice" AutomationProperties.Name="Input microphone"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1">
+                                <Label Content="_Output speakers" Target="{Binding ElementName=OutputDevice}"/>
+                                <ComboBox x:Name="OutputDevice" AutomationProperties.Name="Output speakers"/>
+                            </StackPanel>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button x:Name="SaveDevicesButton" Content="Save device selection" Click="SaveDevices_Click" Padding="10,4"/>
+                            <TextBlock x:Name="DeviceNote" VerticalAlignment="Center" Margin="10,0,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </StackPanel>
+                </GroupBox>
+
+                <GroupBox Header="Voice profiles" Padding="8" Margin="0,10,0,0">
+                    <StackPanel>
+                        <ListBox x:Name="Profiles" DisplayMemberPath="Display" Height="112"
+                                 AutomationProperties.Name="Voice profiles" SelectionChanged="Profiles_SelectionChanged"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                            <Button x:Name="ActivateButton" Content="Use this voice" Click="Activate_Click" Padding="10,4"/>
+                            <Button x:Name="DeactivateButton" Content="Use no voice" Click="Deactivate_Click" Padding="10,4" Margin="6,0,0,0"/>
+                            <Button Content="Refresh" Click="Refresh_Click" Padding="10,4" Margin="6,0,0,0"/>
+                        </StackPanel>
+                        <TextBlock x:Name="ProfileDetail" TextWrapping="Wrap" Margin="0,8,0,0" Opacity="0.85"/>
+                    </StackPanel>
+                </GroupBox>
+
+                <GroupBox Header="Voice behaviour" Padding="8" Margin="0,10,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <Label Content="_Echo mode" Target="{Binding ElementName=EchoMode}"/>
+                        <ComboBox x:Name="EchoMode" Grid.Column="1" Width="190" HorizontalAlignment="Left"
+                                  AutomationProperties.Name="Echo mode">
+                            <ComboBoxItem Content="Headset (no echo cancellation claimed)"/>
+                            <ComboBoxItem Content="Speaker (pause capture while SORA speaks)"/>
+                        </ComboBox>
+                        <CheckBox x:Name="BargeIn" Grid.Row="1" Grid.Column="1" Content="Allow barge-in (interrupt SORA by speaking)" Margin="0,8,0,0"/>
+                        <CheckBox x:Name="PartialTranscripts" Grid.Row="2" Grid.Column="1" Content="Show partial transcripts while listening" Margin="0,6,0,0"/>
+                        <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,8,0,0">
+                            <TextBlock Text="Speaking speed" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <TextBox x:Name="Speed" Width="60" AutomationProperties.Name="Speaking speed" ToolTip="0.5 to 2.0"/>
+                            <TextBlock Text="Output volume" VerticalAlignment="Center" Margin="16,0,8,0"/>
+                            <TextBox x:Name="Volume" Width="60" AutomationProperties.Name="Output volume" ToolTip="0.0 to 1.5"/>
+                        </StackPanel>
+                        <Button x:Name="SaveBehaviourButton" Grid.Row="4" Grid.Column="1" HorizontalAlignment="Left"
+                                Content="Save behaviour" Click="SaveBehaviour_Click" Padding="10,4" Margin="0,8,0,0"/>
+                    </Grid>
+                </GroupBox>
+
+                <TextBlock TextWrapping="Wrap" Opacity="0.75" Margin="2,10,2,0"
+                           Text="For the natural stock voice, run scripts\setup-kokoro.ps1 from the source checkout, then choose SORA Heart. The local Kokoro assets are provisioned separately and are never downloaded at runtime."/>
+            </StackPanel>
+        </ScrollViewer>
+
+        <DockPanel Grid.Row="3" Margin="0,10,0,0">
+            <Button DockPanel.Dock="Right" Content="Close" Click="Close_Click" Padding="12,4"/>
+            <TextBlock x:Name="Status" TextWrapping="Wrap" VerticalAlignment="Center" MinHeight="20"
+                       AutomationProperties.LiveSetting="Polite"/>
+        </DockPanel>
+    </Grid>
+</Window>

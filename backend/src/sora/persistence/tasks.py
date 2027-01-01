@@ -42,6 +42,7 @@ def _task_from_row(row: Any) -> TaskOut:
         tool_calls_used=row["tool_calls_used"],
         replans_used=row["replans_used"],
         paused_reason=row["paused_reason"],
+        workflow_ref=row["workflow_ref"],
         error_code=row["error_code"],
         error_message=row["error_message"],
         created_at=row["created_at"],
@@ -170,6 +171,7 @@ class TaskRepository:
         mode: str | None,
         budgets: TaskBudgets,
         status: str = "queued",
+        workflow_ref: str | None = None,
     ) -> TaskOut:
         task_id = new_id("tsk")
         now = utc_now()
@@ -177,9 +179,9 @@ class TaskRepository:
             """
             INSERT INTO tasks (
                 id, conversation_id, turn_id, objective, status, mode,
-                budgets_json, created_at, updated_at
+                budgets_json, created_at, updated_at, workflow_ref
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 task_id,
@@ -191,6 +193,7 @@ class TaskRepository:
                 budgets.model_dump_json(),
                 now,
                 now,
+                workflow_ref,
             ),
         )
         task = await self.get_task(task_id)
@@ -245,6 +248,29 @@ class TaskRepository:
         values = list(cleaned.values()) + [task_id]
         await self.db.execute(f"UPDATE tasks SET {assignments} WHERE id = ?", values)
         return await self.get_task(task_id)
+
+    async def open_execution_budget(self, task_id: str, now: float, initial_seconds: float) -> float:
+        async with self.db.transaction() as conn:
+            async with conn.execute(
+                """UPDATE tasks SET execution_deadline_unix = COALESCE(
+                       execution_deadline_unix, ? + COALESCE(execution_seconds_left, ?)
+                   ) WHERE id = ? RETURNING execution_deadline_unix""",
+                (now, initial_seconds, task_id),
+            ) as cursor:
+                row = await cursor.fetchone()
+                if row is None:
+                    raise LookupError("Task disappeared while opening its execution budget.")
+                return max(0.0, row["execution_deadline_unix"] - now)
+
+    async def close_execution_budget(
+        self, task_id: str, now: float, *, remaining: float | None = None,
+    ) -> None:
+        await self.db.execute(
+            """UPDATE tasks SET execution_seconds_left = MAX(
+                   0, COALESCE(?, execution_deadline_unix - ?)
+               ), execution_deadline_unix = NULL WHERE id = ? AND execution_deadline_unix IS NOT NULL""",
+            (remaining, now, task_id),
+        )
 
     # -- plans and steps -----------------------------------------------------
 
@@ -722,6 +748,7 @@ class TaskRepository:
         self,
         *,
         task_id: str | None = None,
+        conversation_id: str | None = None,
         step_id: str | None = None,
         status: str | None = None,
         limit: int = 200,
@@ -731,6 +758,9 @@ class TaskRepository:
         if task_id is not None:
             clauses.append("task_id = ?")
             params.append(task_id)
+        if conversation_id is not None:
+            clauses.append("task_id IN (SELECT id FROM tasks WHERE conversation_id = ?)")
+            params.append(conversation_id)
         if step_id is not None:
             clauses.append("step_id = ?")
             params.append(step_id)
@@ -753,7 +783,9 @@ class TaskRepository:
     async def list_approvals_for_step(self, step_id: str) -> list[ApprovalOut]:
         return await self.list_approvals(step_id=step_id, limit=100)
 
-    async def update_approval(self, approval_id: str, fields: dict[str, Any]) -> ApprovalOut | None:
+    async def update_approval(
+        self, approval_id: str, fields: dict[str, Any], *, require_pending: bool = False,
+    ) -> ApprovalOut | None:
         if not fields:
             return await self.get_approval(approval_id)
         cleaned = dict(fields)
@@ -763,10 +795,14 @@ class TaskRepository:
         if unknown:
             raise ValueError(f"Unsupported approval columns: {sorted(unknown)}")
         assignments = ", ".join(f"{column} = ?" for column in cleaned)
-        await self.db.execute(
-            f"UPDATE approvals SET {assignments} WHERE id = ?", [*cleaned.values(), approval_id]
-        )
-        return await self.get_approval(approval_id)
+        status_guard = " AND status = 'pending'" if require_pending else ""
+        async with self.db.transaction() as conn:
+            async with conn.execute(
+                f"UPDATE approvals SET {assignments} WHERE id = ?{status_guard} RETURNING *",
+                [*cleaned.values(), approval_id],
+            ) as cursor:
+                row = await cursor.fetchone()
+        return _approval_from_row(row) if row is not None else None
 
     # -- timeline ------------------------------------------------------------
 

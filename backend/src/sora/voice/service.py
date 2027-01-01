@@ -308,6 +308,8 @@ class VoiceService:
         self._closing = False
         self._shutting_down = False
         self._lock = asyncio.Lock()
+        self.power_suspended = False
+        self.microphone_allowed = True
         self._transcript_lock = asyncio.Lock()
 
         self._voice_settings: dict[str, Any] = dict(DEFAULT_VOICE_SETTINGS)
@@ -369,7 +371,7 @@ class VoiceService:
         return self._worker
 
     def _voice_root(self) -> Path:
-        # backend/src/sora/voice/service.py -> repo root is 4 parents up
+        # backend/src/sora/voice/service.py -> four parents to the repository root
         return Path(__file__).resolve().parents[4]
 
     def _resolve_worker_command(self) -> tuple[list[str], dict[str, str]]:
@@ -387,6 +389,18 @@ class VoiceService:
             "SORA_DATA_DIR": str(self.settings.data_dir),
         }
         return command, env
+
+    def runtime_configured(self) -> bool:
+        import shutil
+
+        command, _ = self._resolve_worker_command()
+        executable = Path(command[0])
+        if not (executable.is_file() or shutil.which(command[0])):
+            return False
+        if self.settings.voice_worker_command:
+            return True
+        source = self.settings.voice_source_dir or (self._voice_root() / "voice" / "src")
+        return (source / "sora_voice" / "worker.py").is_file()
 
     def _default_worker_factory(
         self,
@@ -415,6 +429,7 @@ class VoiceService:
     async def load(self) -> None:
         if not self._settings_loaded:
             stored = await self.settings_repo.load()
+            self.microphone_allowed = stored.get("microphone_allowed") is not False
             for key, value in stored.items():
                 if key in DEFAULT_VOICE_SETTINGS:
                     self._voice_settings[key] = value
@@ -442,6 +457,35 @@ class VoiceService:
         if self._background:
             await asyncio.gather(*list(self._background), return_exceptions=True)
         self._background.clear()
+
+    @property
+    def session_active(self) -> bool:
+        return self._session_active
+
+    async def suspend_for_power(self) -> None:
+        self.power_suspended = True
+        async with self._lock:
+            await self._close_voice_locked("power_suspended")
+
+    async def release_idle_worker(self) -> None:
+        async with self._lock:
+            if not self._session_active and not self._speaking_epoch:
+                await self._close_voice_locked("light_sleep")
+
+    async def set_microphone_allowed(self, allowed: bool) -> None:
+        await self.ensure_loaded()
+        async with self._lock:
+            await self.settings_repo.save("microphone_allowed", allowed)
+            self.microphone_allowed = allowed
+            if not allowed:
+                await self._close_voice_locked("microphone_disabled")
+
+    async def _close_voice_locked(self, reason: str) -> None:
+        await self._stop_session_locked(reason=reason, presence_settle=False)
+        if self._worker is not None:
+            self._closing = True
+            await self._worker.close(graceful=True)
+            self._worker = None
 
     def _spawn_background(self, coro: Awaitable[Any], name: str) -> None:
         task = asyncio.create_task(coro, name=name)
@@ -546,6 +590,8 @@ class VoiceService:
             logger.exception("Could not publish voice.error")
 
     async def _ensure_worker_locked(self) -> WorkerLike:
+        if self.power_suspended:
+            raise SoraError("VOICE_SUSPENDED", "Wake SORA before using voice.", status_code=409)
         if self._worker is not None and self._worker.connected:
             return self._worker
         old = self._worker
@@ -739,6 +785,10 @@ class VoiceService:
         if not self.settings.voice_enabled:
             raise SoraError("VOICE_DISABLED", "Voice is disabled in this SORA configuration.", status_code=409)
         async with self._lock:
+            if not self.microphone_allowed:
+                raise SoraError("MICROPHONE_DISABLED", "The microphone is disabled in SORA.", status_code=409)
+            if self.power_suspended:
+                raise SoraError("VOICE_SUSPENDED", "Wake SORA before using voice.", status_code=409)
             if self._session_active:
                 return await self.snapshot()
             if conversation_id is not None:
@@ -1043,7 +1093,18 @@ class VoiceService:
     async def _handle_worker_disconnect(self) -> None:
         if self._shutting_down or self._closing:
             return
-        logger.warning("voice worker disconnected")
+        worker = self._worker
+        exit_code = getattr(worker, "exit_code", None)
+        detail = str(getattr(worker, "stderr_tail", "") or "").strip()
+        if exit_code is not None:
+            exit_text = f"exit={exit_code} (0x{exit_code & 0xFFFFFFFF:08X})"
+        else:
+            exit_text = "exit=unknown"
+        logger.warning(
+            "voice worker disconnected (%s)%s",
+            exit_text,
+            f"; worker stderr tail: {detail}" if detail else "; no worker stderr captured",
+        )
         async with self._lock:
             had_session = self._session_active
             if had_session:
@@ -1169,8 +1230,13 @@ class VoiceService:
         await self._submit_transcript_turn(text, utterance_id, data)
 
     async def _submit_transcript_turn(self, text: str, utterance_id: str, data: dict[str, Any]) -> None:
+        # Worker utterance ids ("utt_1", ...) restart with every worker session.
+        # Scope both the in-memory dedupe set and the persisted client message
+        # id to the Core session so a new session speaking into the same
+        # conversation is never mistaken for an earlier session's redelivery.
+        utterance_key = f"{self._session_id or 'inactive'}:{utterance_id}"
         async with self._transcript_lock:
-            if utterance_id in self._processed_set:
+            if utterance_key in self._processed_set:
                 return
             if len(text) > self.settings.max_user_message_chars:
                 text = text[: self.settings.max_user_message_chars].rstrip()
@@ -1192,10 +1258,10 @@ class VoiceService:
                 conversation = await self.repository.get_summary(conversation_id)
                 if conversation is None:
                     raise SoraError("NOT_FOUND", "Conversation not found.", status_code=404)
-                client_message_id = f"voice:{utterance_id}"
+                client_message_id = f"voice:{utterance_key}"
                 existing = await self.repository.get_user_message_by_client_id(conversation_id, client_message_id)
                 if existing is not None:
-                    self._remember_utterance(utterance_id)
+                    self._remember_utterance(utterance_key)
                     return
                 # A new authoritative utterance supersedes any speech still queued
                 # for the previous turn (barge-in without VAD, e.g. push-to-talk).
@@ -1221,7 +1287,7 @@ class VoiceService:
                 self._turns[turn_id] = turn
                 self._turn_order.append(turn_id)
                 self._active_turn_id = turn_id
-                self._remember_utterance(utterance_id)
+                self._remember_utterance(utterance_key)
                 transcript = VoiceTranscriptOut(
                     kind="final",
                     text=text,
@@ -1249,14 +1315,14 @@ class VoiceService:
                 logger.exception("could not submit voice transcript turn")
                 await self._record_error("VOICE_TURN_SUBMISSION_FAILED", f"The transcript could not be submitted: {error}", source="core", retryable=True)
 
-    def _remember_utterance(self, utterance_id: str) -> None:
-        if utterance_id in self._processed_set:
+    def _remember_utterance(self, utterance_key: str) -> None:
+        if utterance_key in self._processed_set:
             return
         if len(self._processed_utterances) == self._processed_utterances.maxlen:
             oldest = self._processed_utterances[0]
             self._processed_set.discard(oldest)
-        self._processed_utterances.append(utterance_id)
-        self._processed_set.add(utterance_id)
+        self._processed_utterances.append(utterance_key)
+        self._processed_set.add(utterance_key)
 
     async def _on_speech_started(self, data: dict[str, Any]) -> None:
         epoch = data.get("epoch") if isinstance(data.get("epoch"), int) else None

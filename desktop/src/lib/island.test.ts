@@ -45,7 +45,7 @@ describe("island presentation contract", () => {
   it("maps each agent state to exactly one surface", () => {
     const table: Record<AgentState, string> = {
       dormant: "hidden",
-      activated: "conversation",
+      activated: "compact",
       listening: "listening",
       thinking: "conversation",
       speaking: "conversation",
@@ -57,6 +57,11 @@ describe("island presentation contract", () => {
     for (const state of AGENT_STATES) {
       expect(islandPresentation(presence(state), "ready")).toBe(table[state]);
     }
+  });
+
+  it("expands the activated island only after an explicit open action", () => {
+    expect(islandPresentation(presence("activated"), "ready")).toBe("compact");
+    expect(islandPresentation(presence("activated"), "ready", true)).toBe("conversation");
   });
 
   it("shows the boot surfaces until the core is ready and hides when dormant", () => {
@@ -167,13 +172,24 @@ describe("island detail parsers", () => {
       parseApprovalDetail({
         approval: { id: "apr_1", title: "Delete temp files", summary: "Removes 12 files.", risk: "medium" },
       }),
-    ).toEqual({ id: "apr_1", title: "Delete temp files", summary: "Removes 12 files.", risk: "medium" });
+    ).toEqual({
+      id: "apr_1",
+      title: "Delete temp files",
+      summary: "Removes 12 files.",
+      risk: "medium",
+      capability: null,
+      arguments: {},
+      expiresAt: null,
+    });
 
     expect(parseApprovalDetail({ approval: { summary: "Only a summary." } })).toEqual({
       id: null,
       title: "SORA is requesting permission",
       summary: "Only a summary.",
       risk: null,
+      capability: null,
+      arguments: {},
+      expiresAt: null,
     });
     expect(parseApprovalDetail({})).toBeNull();
     expect(parseApprovalDetail({ approval: 5 })).toBeNull();

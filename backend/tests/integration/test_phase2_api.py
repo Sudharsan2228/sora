@@ -27,13 +27,13 @@ async def test_skills_api_lists_builtin_catalog_without_handler_details(make_set
         assert response.status_code == 200
         skills = response.json()
         by_slug = {item["slug"]: item for item in skills}
-        assert set(by_slug) == {
+        assert {
             "fs.create_directory",
             "fs.delete_path",
             "fs.list_directory",
             "fs.read_text",
             "fs.write_text",
-        }
+        } <= set(by_slug)
         for slug, item in by_slug.items():
             assert item["version"] == "1.0.0"
             assert item["status"] == "enabled"
@@ -55,9 +55,9 @@ async def test_skills_api_lists_builtin_catalog_without_handler_details(make_set
         assert one.status_code == 200
         assert one.json()["slug"] == "fs.write_text"
 
-        missing = await h.client.get("/api/v1/skills/app.launch", headers=AUTH)
-        assert missing.status_code == 404
-        assert missing.json()["error"]["code"] == "NOT_FOUND"
+        app_launch = await h.client.get("/api/v1/skills/windows.launch_app", headers=AUTH)
+        assert app_launch.status_code == 200
+        assert app_launch.json()["capabilities"] == ["app.launch"]
 
         # The catalog endpoint is protected like every other API route.
         unauthorized = await h.client.get("/api/v1/skills")

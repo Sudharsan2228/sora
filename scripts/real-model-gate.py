@@ -198,6 +198,8 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dev", action="store_true", help="run from the venv instead of frozen sora-core.exe")
     parser.add_argument("--port", type=int, default=8894)
+    parser.add_argument("--library", action="store_true", help="also exercise persistent memory and reviewed workflows")
+    parser.add_argument("--memory", action="store_true", help="also exercise persistent memory and recall")
     args = parser.parse_args()
 
     base = f"http://127.0.0.1:{args.port}/api/v1"
@@ -217,7 +219,7 @@ def main() -> int:
         print(f"[gate] model {model.get('configured_model')} available")
         info = request_json(base, "GET", "/system/info")
         if (
-            info.get("phase") not in {"agent_kernel", "voice_mvp"}
+            info.get("phase") not in {"agent_kernel", "voice_mvp", "windows_control_in_progress"}
             or info.get("task_execution_enabled") is not True
         ):
             failures.append(
@@ -352,6 +354,10 @@ def main() -> int:
         # 5. History, tasks and audit persist across restart ----------------
         before = request_json(base, "GET", f"/conversations/{cid}")
         before_tasks = request_json(base, "GET", "/tasks?limit=50")
+        if args.library or args.memory:
+            preference = request_json(base, "POST", "/memory", {
+                "label": "Preferred editor", "value": "Heliotrope Editor", "conversation_id": cid,
+            })
         stop_core(proc)
         proc = start_core(args.dev, args.port, data_dir)
         wait_health(base, proc)
@@ -370,6 +376,72 @@ def main() -> int:
             failures.append("audit chain did not verify identically after restart")
         if (workspace / "gate-check").is_dir() is not True or not (workspace / "gate-old.txt").is_file():
             failures.append("workspace files did not survive the restart")
+        if args.library or args.memory:
+            setup = request_json(base, "GET", "/system/setup")
+            if not setup.get("ollama_reachable") or not setup.get("model_installed"):
+                failures.append("the installed model was not reported by the setup check")
+            recall = wait_assistant(base, cid, send(base, cid, "Which editor do I prefer?"))
+            sources = (recall.get("delivery") or {}).get("memory_sources") or []
+            if "heliotrope editor" not in recall["content"].lower() or not any(
+                source["id"] == preference["id"] for source in sources
+            ):
+                failures.append(f"persisted preference was not recalled with a source: {recall['content']!r}")
+            else:
+                print("[gate] memory: persisted preference recalled with a source")
+            memory_path = f"/memory/{preference['id']}"
+            edited = request_json(base, "PUT", memory_path, {
+                "label": "Preferred editor", "value": "Marigold Editor", "conversation_id": cid,
+            })
+            if edited.get("value") != "Marigold Editor":
+                failures.append("persisted preference could not be edited")
+            delete = urllib.request.Request(base + memory_path, method="DELETE",
+                                            headers={"Authorization": f"Bearer {TOKEN}"})
+            with urllib.request.urlopen(delete, timeout=15) as response:
+                if response.status != 204:
+                    failures.append("forgetting the preference did not return success")
+            query = f"/memory/search?q=editor&conversation_id={cid}"
+            if request_json(base, "GET", query):
+                failures.append("forgotten preference was still retrievable")
+
+        if args.library:
+            (workspace / "notes.txt").write_text("Local notes for the workflow gate.\n", encoding="utf-8")
+            (workspace / "gate-guide.md").write_text(
+                "Read notes.txt in the workspace root. Verify that the same path exists.\n", encoding="utf-8",
+            )
+            candidate = request_json(base, "POST", "/workflows/candidates", {"slug": "read_gate_notes", "path": "gate-guide.md"})
+            route = f"/workflows/{candidate['slug']}/{candidate['version']}"
+            review_hash = candidate["review_hash"]
+            if candidate["status"] != "candidate" or not candidate.get("sandbox_steps"):
+                failures.append("the workflow was not staged and tested in the sandbox")
+            request_json(base, "PUT", route + "/review", {"decision": "enable", "review_hash": review_hash})
+            run = request_json(base, "POST", route + "/runs", {"conversation_id": cid, "review_hash": review_hash})
+            result = wait_task(base, run["id"], {"completed", "blocked", "failed"})
+            if result["status"] != "completed" or result["model_calls_used"] != 0:
+                failures.append(f"reviewed workflow did not complete its pinned steps: {result['status']!r}")
+            else:
+                print("[gate] workflow: real local model proposed, user API enabled, pinned steps verified")
+            next_version = request_json(base, "POST", "/workflows/candidates", {
+                "slug": "read_gate_notes", "path": "gate-guide.md",
+            })
+            next_route = f"/workflows/{next_version['slug']}/{next_version['version']}"
+            request_json(base, "PUT", next_route + "/review", {
+                "decision": "enable", "review_hash": next_version["review_hash"],
+            })
+            request_json(base, "PUT", route + "/review", {"decision": "enable", "review_hash": review_hash})
+            versions = request_json(base, "GET", "/workflows")
+            enabled = [item["version"] for item in versions
+                       if item["slug"] == candidate["slug"] and item["status"] == "enabled"]
+            if enabled != [candidate["version"]]:
+                failures.append("workflow rollback did not restore the reviewed version")
+            request_json(base, "PUT", route + "/review", {"decision": "disable", "review_hash": review_hash})
+            blocked, _ = request_error(base, "POST", route + "/runs",
+                                       {"conversation_id": cid, "review_hash": review_hash})
+            if blocked != 409:
+                failures.append("a disabled workflow still admitted a run")
+            else:
+                print("[gate] workflow: rollback restored the earlier version; disable prevented new runs")
+    except urllib.error.HTTPError as error:
+        failures.append(f"HTTP {error.code}: {error.read().decode('utf-8', errors='replace')}")
     finally:
         stop_core(proc)
         shutil.rmtree(data_dir, ignore_errors=True)

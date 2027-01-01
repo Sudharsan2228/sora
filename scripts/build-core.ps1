@@ -6,7 +6,8 @@
 # are never bundled: they can be several GB and are fetched by the user.
 [CmdletBinding()]
 param(
-    [switch]$SkipInstall
+    [switch]$SkipInstall,
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,7 +15,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $backend = Join-Path $root "backend"
 $python = Join-Path $backend ".venv\Scripts\python.exe"
 $buildDir = Join-Path $root "build\core"
-$distDir = Join-Path $root "desktop\src-tauri\resources\backend"
+$distDir = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) }
+    else { Join-Path $root "desktop\src-tauri\resources\backend" }
 
 if (-not (Test-Path $python)) {
     throw "Backend virtual environment not found. Run scripts\setup.ps1 first."
@@ -45,6 +47,7 @@ try {
         --collect-submodules pydantic `
         --collect-submodules pydantic_settings `
         --hidden-import aiosqlite `
+        --collect-all sqlite_vec `
         --hidden-import sqlite3 `
         --hidden-import httpx `
         (Join-Path $backend "packaging\core_entry.py")

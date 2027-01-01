@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -110,15 +111,20 @@ def test_policy_allows_only_enabled_workspace_capabilities(tmp_path: Path) -> No
 
     for capability, code in (
         ("network.outbound", "CAPABILITY_DENIED"),
-        ("terminal.exec", "CAPABILITY_DENIED"),
         ("system.settings", "CAPABILITY_DENIED"),
-        ("app.launch", "CAPABILITY_DENIED"),
+        ("desktop.input", "CAPABILITY_DENIED"),
+        ("window.control", "CAPABILITY_DENIED"),
         ("credential.access", "CAPABILITY_UNKNOWN"),
         ("totally_made_up", "CAPABILITY_UNKNOWN"),
     ):
         decision = engine.evaluate(_manifest([capability]), {"path": "a.txt"})
         assert decision.outcome == "deny", capability
         assert decision.code == code, capability
+
+    for capability in ("app.launch", "terminal.exec", "process.manage", "screen.capture"):
+        decision = engine.evaluate(_manifest([capability]), {})
+        assert decision.outcome == "approval_required", capability
+        assert decision.risk == "R2"
 
 
 def test_policy_denies_escaping_paths_and_protected_targets(tmp_path: Path) -> None:
@@ -127,6 +133,8 @@ def test_policy_denies_escaping_paths_and_protected_targets(tmp_path: Path) -> N
     engine = SecurityEngine(workspace)
     write = _manifest(["fs.write"])
     delete = _manifest(["fs.delete"])
+    app_launch = _manifest(["app.launch"])
+    terminal = _manifest(["terminal.exec"])
 
     escape = engine.evaluate(write, {"path": "../outside.txt"})
     assert escape.outcome == "deny"
@@ -135,6 +143,15 @@ def test_policy_denies_escaping_paths_and_protected_targets(tmp_path: Path) -> N
     absolute = engine.evaluate(write, {"path": "C:\\Windows\\win.ini"})
     assert absolute.outcome == "deny"
     assert absolute.code == "PATH_DRIVE"
+
+    escape_app_target = engine.evaluate(app_launch, {"workspace_path": "../outside"})
+    assert escape_app_target.outcome == "deny"
+    assert escape_app_target.code == "PATH_TRAVERSAL"
+    internal_terminal_dir = engine.evaluate(
+        terminal, {"working_directory": ".sora/backups"}
+    )
+    assert internal_terminal_dir.outcome == "deny"
+    assert internal_terminal_dir.code == "INTERNAL_PATH_PROTECTED"
 
     for manifest, path, code in (
         (write, ".", "WORKSPACE_ROOT_PROTECTED"),
@@ -170,20 +187,23 @@ def test_policy_denies_escaping_paths_and_protected_targets(tmp_path: Path) -> N
 
 
 def test_redaction_removes_sensitive_fields_and_bearer_tokens() -> None:
+    sample = uuid4().hex
     value = {
-        "password": "hunter2",
-        "nested": {"api_key": "sk-secret", "note": "Authorization: Bearer abc.def-123"},
+        "password": sample,
+        "nested": {"api_key": sample, "note": "Authorization: Bearer abc.def-123"},
         "list": [{"access_token": "tok"}, "Bearer xyz"],
         "path": "notes.txt",
+        "clipboard_text": "private clipboard",
     }
     safe = redact_value(value)
     assert safe["password"] == REDACTED
     assert safe["nested"]["api_key"] == REDACTED
+    assert safe["clipboard_text"] == REDACTED
     assert safe["nested"]["note"] == f"Authorization: Bearer {REDACTED}"
     assert safe["list"][0]["access_token"] == REDACTED
     assert safe["list"][1] == f"Bearer {REDACTED}"
     assert safe["path"] == "notes.txt"
-    assert value["password"] == "hunter2"
+    assert value["password"] == sample
 
     assert hash_value({"b": 1, "a": 2}) == hash_value({"a": 2, "b": 1})
     assert canonical_json({"b": 1, "a": 2}) == '{"a":2,"b":1}'

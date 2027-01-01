@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+natural = ["kokoro-onnx>=0.7,<0.8"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/sora_voice"]

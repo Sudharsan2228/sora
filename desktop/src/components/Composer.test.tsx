@@ -58,7 +58,7 @@ describe("Composer", () => {
     render(<Composer value="" onChange={vi.fn()} onSubmit={vi.fn()} busy={false} sending={false} maxChars={8000} />);
     expect(screen.getByLabelText("Message Sora")).toBeEnabled();
     expect(
-      screen.getByText(/Tasks are limited to approval-gated workspace file skills — voice and full computer control are not enabled/),
+      screen.getByText(/Workspace tasks and selected Windows actions are available/),
     ).toBeInTheDocument();
   });
 });

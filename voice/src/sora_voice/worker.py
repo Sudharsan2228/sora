@@ -203,7 +203,11 @@ def build_real_service(config: WorkerConfig | None = None, *, data_root: Path | 
             whisper_model_path(root, whisper_name), n_threads=whisper_threads, language=language
         )
 
-    def make_synthesizer():
+    def make_synthesizer(profile):
+        if profile.engine == "kokoro":
+            from sora_voice.speech_synthesis.kokoro import KokoroSynthesizer
+
+            return KokoroSynthesizer(root / "models" / "kokoro", profile.preset or "af_heart")
         from sora_voice.speech_synthesis.f5_tts import F5TTSSynthesizer
 
         return F5TTSSynthesizer(device=tts_device, model=tts_model)

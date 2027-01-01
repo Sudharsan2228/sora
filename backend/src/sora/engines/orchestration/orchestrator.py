@@ -13,6 +13,7 @@ import hmac
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +24,7 @@ from sora.core.events import EventBus
 from sora.core.ids import new_id, utc_now
 from sora.engines.execution.errors import SkillExecutionError
 from sora.engines.execution.gateway import ExecutionGateway
+from sora.engines.memory import MemoryStore
 from sora.engines.perception.service import Observation, PerceptionService
 from sora.engines.planning.planner import (
     PlanProposal,
@@ -103,6 +105,9 @@ class _Control:
     pause_requested: bool = False
     cancel_requested: bool = False
     pause_settled: asyncio.Event = field(default_factory=asyncio.Event)
+    finished: asyncio.Event = field(default_factory=asyncio.Event)
+    yields_slot: bool = False
+    yielded_slot: bool = False
 
 
 @dataclass(slots=True)
@@ -153,6 +158,8 @@ class Orchestrator:
         presence: PresenceService,
         workspace_root: Path,
         data_dir: Path | None = None,
+        memory: MemoryStore | None = None,
+        workflow_check: Callable[[str, StepOut], Awaitable[None]] | None = None,
     ) -> None:
         self.tasks = tasks
         self.conversations = conversations
@@ -168,11 +175,33 @@ class Orchestrator:
         self.workspace_root = Path(workspace_root)
         self.data_dir = Path(data_dir) if data_dir is not None else self.workspace_root.parent
         self._controls: dict[str, _Control] = {}
+        self._control_locks = [asyncio.Lock() for _ in range(64)]
         self._background: set[asyncio.Task[Any]] = set()
+        self._queued: dict[str, bool] = {}
+        self._scheduled: set[str] = set()
+        self._priority_streak = 0
+        self._stopping = False
+        self.memory = memory
+        self._workflow_check = workflow_check
+        self.power_suspended = False
+
+    def set_power_suspended(self, suspended: bool) -> None:
+        self.power_suspended = suspended
+        for control in self._controls.values():
+            control.wake.set()
+        if not suspended:
+            self._pump_background()
+
+    @property
+    def busy_for_power(self) -> bool:
+        return any(not control.pause_settled.is_set() for control in self._controls.values())
 
     # ------------------------------------------------------------------ #
     # Lifecycle
     # ------------------------------------------------------------------ #
+
+    def _control_lock(self, task_id: str) -> asyncio.Lock:
+        return self._control_locks[hash(task_id) % len(self._control_locks)]
 
     async def run_task(
         self,
@@ -181,21 +210,23 @@ class Orchestrator:
         drive_presence: bool = False,
         background: bool = False,
     ) -> TaskOut:
-        task = await self.tasks.get_task(task_id)
-        if task is None:
-            raise NotFoundError("Task not found.")
-        if task.status in TERMINAL_TASK_STATUSES:
-            return task
-        if task_id in self._controls:
-            return task
-        control = _Control()
-        self._controls[task_id] = control
+        async with self._control_lock(task_id):
+            task = await self.get_task(task_id)
+            if task.status in TERMINAL_TASK_STATUSES or task.status in ("paused", "recovering"):
+                return task
+            if task_id in self._controls:
+                return task
+            control = _Control(yields_slot=background)
+            seconds = await self.tasks.open_execution_budget(
+                task_id, time.time(), task.budgets.task_timeout_seconds,
+            )
+            self._controls[task_id] = control
         ctx = _RunContext(
             task_id=task_id,
             control=control,
             drive_presence=drive_presence,
             background=background,
-            deadline=time.monotonic() + task.budgets.task_timeout_seconds,
+            deadline=time.monotonic() + seconds,
         )
         try:
             try:
@@ -240,20 +271,44 @@ class Orchestrator:
                 await self._report_background(result)
             return result
         finally:
-            self._controls.pop(task_id, None)
+            try:
+                await self.tasks.close_execution_budget(
+                    task_id, time.time(), remaining=ctx.deadline - time.monotonic(),
+                )
+            finally:
+                self._controls.pop(task_id, None)
+                control.finished.set()
+                self._pump_background()
 
-    def submit_background(self, task_id: str) -> None:
-        if task_id in self._controls:
+    def submit_background(self, task_id: str, *, continuation: bool = True) -> None:
+        if self._stopping or (task_id in self._controls and not continuation):
             return
-        task = asyncio.create_task(
-            self.run_task(task_id, drive_presence=False, background=True),
-            name=f"sora-task-{task_id}",
-        )
-        self._background.add(task)
-        task.add_done_callback(self._background_done)
+        self._queued[task_id] = self._queued.get(task_id, False) or continuation
+        self._pump_background()
 
-    def _background_done(self, task: asyncio.Task[Any]) -> None:
+    def _pump_background(self) -> None:
+        if self.power_suspended or self._stopping:
+            return
+        while self._queued and len(self._background) < 2:
+            eligible = [key for key in self._queued if key not in self._scheduled and key not in self._controls]
+            if not eligible:
+                return
+            prefer_continuation = self._priority_streak < 3
+            task_id = next((key for key in eligible if self._queued[key] == prefer_continuation), eligible[0])
+            continuation = self._queued.pop(task_id)
+            self._priority_streak = min(3, self._priority_streak + 1) if continuation else 0
+            self._scheduled.add(task_id)
+            task = asyncio.create_task(
+                self.run_task(task_id, drive_presence=False, background=True),
+                name=f"sora-task-{task_id}",
+            )
+            self._background.add(task)
+            task.add_done_callback(lambda done, key=task_id: self._background_done(key, done))
+
+    def _background_done(self, task_id: str, task: asyncio.Task[Any]) -> None:
         self._background.discard(task)
+        self._scheduled.discard(task_id)
+        self._pump_background()
         if task.cancelled():
             return
         exc = task.exception()
@@ -261,6 +316,7 @@ class Orchestrator:
             logger.error("Background task runner crashed", exc_info=exc)
 
     async def shutdown(self) -> None:
+        self._stopping = True
         tasks = list(self._background)
         for task in tasks:
             task.cancel()
@@ -278,6 +334,9 @@ class Orchestrator:
                 return
             plan = await self.tasks.get_active_plan(task.id)
             if plan is None:
+                if task.workflow_ref is not None:
+                    await self._block_task(task, "WORKFLOW_PLAN_MISSING", "The reviewed workflow plan is unavailable.")
+                    return
                 plan = await self._plan_phase(ctx, task)
                 if plan is None:
                     return
@@ -285,6 +344,8 @@ class Orchestrator:
                 assert task is not None
                 if task.status in TERMINAL_TASK_STATUSES:
                     return
+            elif task.status == "queued":
+                task = await self._transition_task(task, "running", reason="plan_ready")
             steps = plan.steps
             uncertain = next((step for step in steps if step.status == "uncertain"), None)
             if uncertain is not None:
@@ -389,12 +450,14 @@ class Orchestrator:
             if task is not None and task.status not in TERMINAL_TASK_STATUSES:
                 await self._cancel_active_task(task)
             return False
-        if ctx.control.pause_requested:
+        if ctx.control.pause_requested or self.power_suspended:
             await self._pause_until_resumed(ctx)
             if ctx.control.cancel_requested:
                 task = await self.tasks.get_task(ctx.task_id)
                 if task is not None and task.status not in TERMINAL_TASK_STATUSES:
                     await self._cancel_active_task(task)
+                return False
+            if ctx.control.yielded_slot:
                 return False
         return True
 
@@ -404,33 +467,37 @@ class Orchestrator:
             return
         if task.status != "paused":
             previous = task.status
+            reason = "user_paused" if ctx.control.pause_requested else "power_suspended"
             task = await self.tasks.update_task(
-                task.id, {"status": "paused", "paused_reason": "user_paused"}
+                task.id, {"status": "paused", "paused_reason": reason}
             )
             assert task is not None
             await self._event(
                 task,
                 "task.state_changed",
-                {"task_id": task.id, "status": "paused", "previous": previous, "reason": "user_paused"},
+                {"task_id": task.id, "status": "paused", "previous": previous, "reason": reason},
             )
             await self.audit.append(
-                actor="user",
+                actor="user" if reason == "user_paused" else "system",
                 action="task.paused",
                 task_id=task.id,
                 result="paused",
                 details={"previous_status": previous},
             )
             await self._checkpoint(task.id, "task_paused")
+        await self.tasks.close_execution_budget(task.id, time.time(), remaining=ctx.deadline - time.monotonic())
+        ctx.control.yielded_slot = ctx.control.yields_slot and ctx.control.pause_requested
         ctx.control.pause_settled.set()
-        paused_at = time.monotonic()
-        while ctx.control.pause_requested and not ctx.control.cancel_requested:
+        if ctx.control.yielded_slot:
+            return
+        while (ctx.control.pause_requested or self.power_suspended) and not ctx.control.cancel_requested:
             ctx.control.wake.clear()
-            if not ctx.control.pause_requested or ctx.control.cancel_requested:
-                break
             await ctx.control.wake.wait()
-        ctx.deadline += time.monotonic() - paused_at
+        ctx.control.pause_settled.clear()
         if ctx.control.cancel_requested:
             return
+        seconds = await self.tasks.open_execution_budget(task.id, time.time(), task.budgets.task_timeout_seconds)
+        ctx.deadline = time.monotonic() + seconds
         task = await self.tasks.get_task(ctx.task_id)
         if task is not None and task.status == "paused":
             task = await self.tasks.update_task(
@@ -563,6 +630,7 @@ class Orchestrator:
         objective: str,
         mode: str | None,
         budgets: TaskBudgets | None = None,
+        workflow_ref: str | None = None,
     ) -> TaskOut:
         task = await self.tasks.create_task(
             conversation_id=conversation_id,
@@ -570,6 +638,7 @@ class Orchestrator:
             objective=objective,
             mode=mode,
             budgets=budgets or TaskBudgets(),
+            workflow_ref=workflow_ref,
         )
         await self.audit.append(
             actor="user",
@@ -598,6 +667,18 @@ class Orchestrator:
         if task is None:
             raise NotFoundError("Task not found.")
         return task
+
+    async def queue_workflow(
+        self, *, conversation_id: str, turn_id: str, objective: str,
+        workflow_ref: str, budgets: TaskBudgets, proposal: PlanProposal,
+    ) -> TaskOut:
+        task = await self.create_task(
+            conversation_id=conversation_id, turn_id=turn_id, objective=objective,
+            mode="focus", budgets=budgets, workflow_ref=workflow_ref,
+        )
+        await self._persist_plan(task, proposal, supersedes_plan_id=None)
+        self.submit_background(task.id, continuation=False)
+        return await self.get_task(task.id)
 
     async def _transition_task(
         self, task: TaskOut, status: str, *, reason: str, extra: dict[str, Any] | None = None
@@ -687,6 +768,13 @@ class Orchestrator:
             },
         )
         await self._checkpoint(updated.id, f"task_{status}")
+        if self.memory is not None:
+            try:
+                await self.memory.record_task(
+                    updated.id, updated.conversation_id, updated.objective, status, error_code,
+                )
+            except Exception:
+                logger.exception("Could not index task memory for %s", updated.id)
         return updated
 
     async def _complete_task(self, _ctx: _RunContext, task: TaskOut, plan: PlanOut) -> None:
@@ -805,6 +893,20 @@ class Orchestrator:
 
         attempt_feedback = feedback
         proposal: PlanProposal | None = None
+        memory_context = None
+        if self.memory is not None:
+            try:
+                memories = await self.memory.retrieve(task.objective, task.conversation_id)
+                if memories:
+                    memory_context = json.dumps(
+                        [{"label": item.label, "value": item.value} for item in memories],
+                        ensure_ascii=False,
+                    )
+                    await self._event(task, "planning.memory_retrieved", {
+                        "sources": [item.reference() for item in memories],
+                    })
+            except Exception:
+                logger.exception("Could not retrieve task memory for %s", task.id)
         while True:
             ctx.remaining()
 
@@ -812,13 +914,21 @@ class Orchestrator:
                 await self._reserve_model_call(ctx)
 
             try:
-                draft = await self.planner.propose(
-                    objective=task.objective,
-                    registry=self.skills,
-                    budgets=task.budgets,
-                    feedback=attempt_feedback,
-                    before_request=_before,
-                )
+                timeout = asyncio.timeout(ctx.remaining())
+                try:
+                    async with timeout:
+                        draft = await self.planner.propose(
+                            objective=task.objective,
+                            registry=self.skills,
+                            budgets=task.budgets,
+                            feedback=attempt_feedback,
+                            memory_context=memory_context,
+                            before_request=_before,
+                        )
+                except TimeoutError:
+                    if timeout.expired():
+                        ctx.remaining()
+                    raise
                 proposal = validate_plan_draft(draft, registry=self.skills, budgets=task.budgets)
             except StructuredOutputError as exc:
                 problem: dict[str, Any] = {
@@ -893,22 +1003,27 @@ class Orchestrator:
             )
             return None
 
-        version = await self.tasks.next_plan_version(task.id)
         superseded_by = (
             previous_plan.id
             if previous_plan is not None
             else (existing_plans[-1].id if existing_plans else None)
         )
+        return await self._persist_plan(task, proposal, supersedes_plan_id=superseded_by)
+
+    async def _persist_plan(
+        self, task: TaskOut, proposal: PlanProposal, *, supersedes_plan_id: str | None
+    ) -> PlanOut:
+        version = await self.tasks.next_plan_version(task.id)
         plan = await self.tasks.create_plan(
             task_id=task.id,
             version=version,
             rationale=proposal.rationale or None,
             steps=proposal.steps,
-            supersedes_plan_id=superseded_by,
+            supersedes_plan_id=supersedes_plan_id,
             status="active",
         )
         await self.audit.append(
-            actor="planner",
+            actor="user" if task.workflow_ref else "planner",
             action="plan.created",
             task_id=task.id,
             result="accepted",
@@ -943,7 +1058,7 @@ class Orchestrator:
         )
         fresh = await self.tasks.get_task(task.id)
         assert fresh is not None
-        if fresh.status in ("planning", "replanning", "recovering", "queued"):
+        if not task.workflow_ref and fresh.status in ("planning", "replanning", "recovering", "queued"):
             fresh = await self._transition_task(fresh, "running", reason="plan_ready")
         await self._checkpoint(fresh.id, "plan_created")
         return plan
@@ -1132,7 +1247,7 @@ class Orchestrator:
             await self._request_approval(ctx, fresh_task, fresh_step, decision, args_hash)
             return
 
-        await self._execute_attempt(ctx, fresh_task, fresh_step, decision, approval=None)
+        await self._execute_attempt(ctx, fresh_task, fresh_step, approval=None)
 
     async def _request_approval(
         self,
@@ -1306,7 +1421,7 @@ class Orchestrator:
             fresh_task = await self._transition_task(
                 fresh_task, "running", reason="approval_granted"
             )
-        await self._execute_attempt(ctx, fresh_task, fresh_step, decision, approval=approval)
+        await self._execute_attempt(ctx, fresh_task, fresh_step, approval=approval)
         return True
 
     async def _execute_attempt(
@@ -1314,7 +1429,6 @@ class Orchestrator:
         ctx: _RunContext,
         task: TaskOut,
         step: StepOut,
-        decision: PolicyDecision,
         *,
         approval: ApprovalOut | None,
     ) -> None:
@@ -1346,6 +1460,46 @@ class Orchestrator:
                 fresh_task, "SKILL_UNAVAILABLE", "The skill is no longer available.", failure_class="precondition"
             )
             return
+
+        # This boundary can wait through a sleep or gaming session. Recheck
+        # the current path policy and decision before recording a side effect.
+        decision = self.security.evaluate(
+            skill.manifest,
+            fresh_step.arguments,
+            expected_outcome=ExpectedOutcome.model_validate(fresh_step.expected_outcome),
+        )
+        if decision.outcome == "deny":
+            await self._block_task(
+                fresh_task, decision.code or "POLICY_DENIED", decision.reason, failure_class="permission"
+            )
+            return
+        if approval is not None:
+            current = await self.tasks.get_approval(approval.id)
+            if current is None or current.status != "approved":
+                await self._block_task(
+                    fresh_task, "APPROVAL_STATE_INVALID", "The action no longer has a valid approval.",
+                    failure_class="permission",
+                )
+                return
+            if self._is_expired(current):
+                await self._expire_approval(current, fresh_task, fresh_step)
+                return
+            if not hmac.compare_digest(current.action_hash, action_hash_for_step(fresh_step)):
+                await self._invalidate_approval(current, fresh_task, fresh_step)
+                return
+            approval = current
+        elif decision.outcome == "approval_required":
+            await self._block_task(
+                fresh_task, "APPROVAL_REQUIRED", decision.reason, failure_class="permission"
+            )
+            return
+
+        if fresh_task.workflow_ref and self._workflow_check is not None:
+            try:
+                await self._workflow_check(fresh_task.workflow_ref, fresh_step)
+            except SoraError as error:
+                await self._block_task(fresh_task, error.code, error.message, failure_class="precondition")
+                return
 
         attempt = fresh_step.attempt_count + 1
         fresh_step = await self.tasks.update_step(
@@ -1427,7 +1581,8 @@ class Orchestrator:
         started = time.monotonic()
         try:
             output = await self.executor.invoke(
-                skill, fresh_step.arguments, context, timeout_seconds=fresh_step.timeout_seconds
+                skill, fresh_step.arguments, context,
+                timeout_seconds=min(fresh_step.timeout_seconds, max(0.0, ctx.deadline - started)),
             )
         except SkillExecutionError as exc:
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -1476,6 +1631,12 @@ class Orchestrator:
                     "duration_ms": duration_ms,
                 },
             )
+            if not fresh_step.idempotent and exc.failure_class in ("transient", "internal"):
+                result, _, verification_id = await self._collect_and_verify(
+                    fresh_task, fresh_step, tool_call_id=tool_call_id, recovery=False,
+                )
+                await self._apply_verification(ctx, fresh_task, fresh_step, result, verification_id=verification_id)
+                return
             await self._handle_step_failure(
                 ctx,
                 fresh_task,
@@ -1539,7 +1700,11 @@ class Orchestrator:
             },
         )
         result, _observation_id, verification_id = await self._collect_and_verify(
-            fresh_task, fresh_step, tool_call_id=tool_call_id, recovery=False
+            fresh_task,
+            fresh_step,
+            tool_call_id=tool_call_id,
+            recovery=False,
+            execution_output=output,
         )
         await self._apply_verification(
             ctx, fresh_task, fresh_step, result, verification_id=verification_id
@@ -1552,9 +1717,16 @@ class Orchestrator:
         *,
         tool_call_id: str | None,
         recovery: bool,
+        execution_output: dict[str, Any] | None = None,
     ) -> tuple[VerificationResult, str, str]:
         expected = ExpectedOutcome.model_validate(step.expected_outcome)
-        observation: Observation = await self.perception.observe_path(expected)
+        observation: Observation = await self.perception.observe_path(
+            expected,
+            task_id=task.id,
+            step_id=step.id,
+            execution_output=execution_output,
+            recovery=recovery,
+        )
         observation_id = await self.tasks.add_observation(
             task_id=task.id,
             step_id=step.id,
@@ -1662,7 +1834,7 @@ class Orchestrator:
             )
             await self._checkpoint(fresh_task.id, "step_verified")
             return
-        if result.verdict == "uncertain":
+        if result.verdict == "uncertain" or not fresh_step.idempotent:
             error = {
                 "code": "VERIFICATION_UNCERTAIN",
                 "message": "SORA could not determine whether the expected outcome was met.",
@@ -1890,7 +2062,7 @@ class Orchestrator:
     async def _sleep_with_control(self, ctx: _RunContext, seconds: float) -> None:
         deadline = time.monotonic() + seconds
         while True:
-            if ctx.control.cancel_requested or ctx.control.pause_requested:
+            if ctx.control.cancel_requested or ctx.control.pause_requested or self.power_suspended:
                 return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -2013,6 +2185,10 @@ class Orchestrator:
     # ------------------------------------------------------------------ #
 
     async def pause_task(self, task_id: str) -> TaskOut:
+        async with self._control_lock(task_id):
+            return await self._pause_task(task_id)
+
+    async def _pause_task(self, task_id: str) -> TaskOut:
         task = await self.get_task(task_id)
         if task.status in TERMINAL_TASK_STATUSES:
             raise SoraError("TASK_NOT_RUNNABLE", "A finished task cannot be paused.", status_code=409)
@@ -2033,8 +2209,12 @@ class Orchestrator:
                     or (refreshed.status == "paused" and control.pause_settled.is_set())
                 ):
                     return refreshed
+                if control.finished.is_set():
+                    break
                 await asyncio.sleep(0.01)
-            return refreshed
+            if not control.finished.is_set():
+                return refreshed
+            task = refreshed
         previous = task.status
         updated = await self.tasks.update_task(
             task.id, {"status": "paused", "paused_reason": "user_paused"}
@@ -2061,13 +2241,20 @@ class Orchestrator:
         return updated
 
     async def resume_task(self, task_id: str, *, background: bool = True) -> TaskOut:
+        async with self._control_lock(task_id):
+            return await self._resume_task(task_id, background=background)
+
+    async def _resume_task(self, task_id: str, *, background: bool) -> TaskOut:
         task = await self.get_task(task_id)
         if task.status in TERMINAL_TASK_STATUSES:
             raise SoraError(
                 "TASK_NOT_RESUMABLE", "A finished task cannot be resumed.", status_code=409
             )
-        if task_id in self._controls:
-            control = self._controls[task_id]
+        control = self._controls.get(task_id)
+        if control is not None and control.yielded_slot:
+            await control.finished.wait()
+            control = None
+        if control is not None:
             if control.pause_requested or task.status == "paused":
                 control.pause_requested = False
                 control.wake.set()
@@ -2148,6 +2335,10 @@ class Orchestrator:
         )
 
     async def cancel_task(self, task_id: str) -> TaskOut:
+        async with self._control_lock(task_id):
+            return await self._cancel_task(task_id)
+
+    async def _cancel_task(self, task_id: str) -> TaskOut:
         task = await self.get_task(task_id)
         if task.status in TERMINAL_TASK_STATUSES:
             return task
@@ -2160,6 +2351,9 @@ class Orchestrator:
                 refreshed = await self.get_task(task_id)
                 if refreshed.status in TERMINAL_TASK_STATUSES:
                     return refreshed
+                if control.finished.is_set():
+                    await self._cancel_active_task(refreshed)
+                    return await self.get_task(task_id)
                 await asyncio.sleep(0.01)
             return await self.get_task(task_id)
         await self._cancel_active_task(task)
@@ -2298,6 +2492,15 @@ class Orchestrator:
         approval = await self.tasks.get_approval(approval_id)
         if approval is None:
             raise NotFoundError("Approval not found.")
+        async with self._control_lock(approval.task_id):
+            return await self._decide_approval(approval_id, decision, decided_by, channel)
+
+    async def _decide_approval(
+        self, approval_id: str, decision: str, decided_by: str, channel: str,
+    ) -> ApprovalDecisionOut:
+        approval = await self.tasks.get_approval(approval_id)
+        if approval is None:
+            raise NotFoundError("Approval not found.")
         if approval.status != "pending":
             raise SoraError(
                 "APPROVAL_ALREADY_DECIDED",
@@ -2330,17 +2533,14 @@ class Orchestrator:
                 status_code=409,
                 details={"approval_id": approval.id, "task_id": task.id},
             )
+        updated = await self.tasks.update_approval(
+            approval.id,
+            {"status": decision, "decided_at": utc_now(), "decision_channel": channel, "decided_by": decided_by},
+            require_pending=True,
+        )
+        if updated is None:
+            raise SoraError("APPROVAL_ALREADY_DECIDED", "This approval is no longer pending.", status_code=409)
         if decision == "rejected":
-            updated = await self.tasks.update_approval(
-                approval.id,
-                {
-                    "status": "rejected",
-                    "decided_at": utc_now(),
-                    "decision_channel": channel,
-                    "decided_by": decided_by,
-                },
-            )
-            assert updated is not None
             await self.audit.append(
                 actor=decided_by,
                 action="approval.rejected",
@@ -2375,16 +2575,6 @@ class Orchestrator:
             await self._report_background(refreshed_task)
             return ApprovalDecisionOut(approval=updated, task=refreshed_task)
 
-        updated = await self.tasks.update_approval(
-            approval.id,
-            {
-                "status": "approved",
-                "decided_at": utc_now(),
-                "decision_channel": channel,
-                "decided_by": decided_by,
-            },
-        )
-        assert updated is not None
         await self.audit.append(
             actor=decided_by,
             action="approval.approved",
@@ -2438,7 +2628,9 @@ class Orchestrator:
         block the task for review.
         """
         recovered: list[str] = []
-        for task in await self.tasks.list_tasks_with_statuses(list(INTERRUPTED_TASK_STATUSES)):
+        statuses = [*INTERRUPTED_TASK_STATUSES, "queued"]
+        for task in await self.tasks.list_tasks_with_statuses(statuses):
+            await self.tasks.close_execution_budget(task.id, time.time())
             previous = task.status
             updated = await self.tasks.update_task(
                 task.id, {"status": "recovering", "paused_reason": None}
@@ -2486,8 +2678,11 @@ class Orchestrator:
             recovered.append(task.id)
 
         for task in await self.tasks.list_tasks_with_statuses(["awaiting_approval"]):
+            await self.tasks.close_execution_budget(task.id, time.time())
             await self._revalidate_waiting_task(task)
             recovered.append(task.id)
+        for task in await self.tasks.list_tasks_with_statuses(["paused"]):
+            await self.tasks.close_execution_budget(task.id, time.time())
         return recovered
 
     async def _recover_step_outcome(self, task: TaskOut, step: StepOut) -> bool:
@@ -2766,6 +2961,7 @@ class Orchestrator:
         )
         detail: dict[str, Any] = {
             "task": {
+                "id": task.id,
                 "objective": task.objective,
                 "skill": current.skill_slug
                 if current is not None
@@ -2784,7 +2980,7 @@ class Orchestrator:
         title = str(request.get("title") or request.get("skill_slug") or "Requested action")
         skill = str(request.get("skill_slug") or approval.capability)
         reason = str(request.get("reason") or "")
-        summary = f"{skill} inside the SORA workspace. {reason}".strip()
+        summary = f"{skill}. {reason}".strip()
         return {
             "id": approval.id,
             "task_id": task.id,
@@ -2792,6 +2988,9 @@ class Orchestrator:
             "summary": summary,
             "risk": approval.risk,
             "capability": approval.capability,
+            "arguments": request.get("arguments")
+            if isinstance(request.get("arguments"), dict)
+            else {},
             "expires_at": approval.expires_at,
         }
 

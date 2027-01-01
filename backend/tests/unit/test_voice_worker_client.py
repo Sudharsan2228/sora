@@ -262,6 +262,68 @@ asyncio.run(main())
 """
 
 
+CRASHING_WORKER_SCRIPT = r"""
+import asyncio, json, os, sys
+
+TOKEN = os.environ.get("SORA_VOICE_TOKEN", "")
+
+async def handle(reader, writer):
+    line = await reader.readline()
+    hello = json.loads(line)
+    writer.write((json.dumps({
+        "type": "hello.ack", "protocol": 1, "version": "crash-test",
+        "capabilities": {},
+    }) + "\n").encode())
+    await writer.drain()
+    line = await reader.readline()
+    if line:
+        print("worker stderr: simulated fatal native abort", file=sys.stderr, flush=True)
+        sys.stderr.flush()
+        os._exit(3)
+
+async def main():
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    print(f"SORA_VOICE_LISTENING host=127.0.0.1 port={port}", flush=True)
+    async with server:
+        await server.serve_forever()
+
+asyncio.run(main())
+"""
+
+
+async def test_worker_crash_captures_exit_code_and_stderr_tail(tmp_path: Path) -> None:
+    script = tmp_path / "crashing_worker.py"
+    script.write_text(CRASHING_WORKER_SCRIPT, encoding="utf-8")
+    disconnected = asyncio.Event()
+    seen: list[tuple[int | None, str]] = []
+
+    async def on_disconnect() -> None:
+        seen.append((client.exit_code, client.stderr_tail))
+        disconnected.set()
+
+    client = VoiceWorkerClient(
+        TOKEN,
+        command=[sys.executable, "-u", str(script)],
+        cwd=tmp_path,
+        env={"PYTHONUNBUFFERED": "1"},
+        ready_timeout=15.0,
+        request_timeout=5.0,
+        on_disconnect=on_disconnect,
+    )
+    await client.connect()
+    try:
+        assert client.connected is True
+        with pytest.raises(VoiceWorkerError) as crashed:
+            await client.request("ping")
+        assert crashed.value.code == "VOICE_WORKER_DISCONNECTED"
+        await asyncio.wait_for(disconnected.wait(), timeout=3.0)
+        assert seen == [(3, "worker stderr: simulated fatal native abort")]
+        assert client.connected is False
+    finally:
+        await client.close(graceful=False)
+
+
 async def test_client_spawns_worker_and_passes_token_only_through_environment(tmp_path: Path) -> None:
     script = tmp_path / "spawn_worker.py"
     script.write_text(SPAWN_WORKER_SCRIPT, encoding="utf-8")

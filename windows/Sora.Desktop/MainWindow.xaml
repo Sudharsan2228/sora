@@ -1,0 +1,51 @@
+<Window x:Class="Sora.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:Sora.Desktop.Views"
+        xmlns:local="clr-namespace:Sora.Desktop"
+        Title="SORA"
+        Width="120"
+        Height="26"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowInTaskbar="False"
+        Topmost="True"
+        ShowActivated="False"
+        Loaded="Window_Loaded"
+        SourceInitialized="Window_SourceInitialized"
+        Closed="Window_Closed"
+        Deactivated="Window_Deactivated"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        SizeChanged="Window_SizeChanged"
+        MouseEnter="Window_MouseEnter">
+    <Window.Resources>
+        <views:IslandStateTemplateSelector x:Key="IslandTemplateSelector"
+                Idle="{StaticResource IdleTemplate}"
+                Hover="{StaticResource HoverTemplate}"
+                Listening="{StaticResource VoiceCapsuleTemplate}"
+                Transcribing="{StaticResource VoiceCapsuleTemplate}"
+                Thinking="{StaticResource ThinkingTemplate}"
+                Speaking="{StaticResource SpeakingTemplate}"
+                Executing="{StaticResource ExecutingTemplate}"
+                Planning="{StaticResource PlanningTemplate}"
+                Approval="{StaticResource ApprovalTemplate}"
+                Verifying="{StaticResource VerifyingTemplate}"
+                Completed="{StaticResource CompletedTemplate}"
+                Interrupted="{StaticResource InterruptedTemplate}"
+                Muted="{StaticResource MutedTemplate}"
+                Notification="{StaticResource NotificationTemplate}"
+                Conversation="{StaticResource ConversationTemplate}"
+                Error="{StaticResource ErrorTemplate}"
+                Offline="{StaticResource OfflineTemplate}"/>
+    </Window.Resources>
+    <Grid x:Name="IslandRoot" Background="{x:Null}">
+        <local:SculptedSurface x:Name="IslandSurface" Kind="Compact"/>
+        <ContentPresenter x:Name="IslandContent"
+                          Content="{Binding}"
+                          ContentTemplateSelector="{StaticResource IslandTemplateSelector}"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"/>
+    </Grid>
+</Window>

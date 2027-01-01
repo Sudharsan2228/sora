@@ -106,6 +106,9 @@ async function bootApp() {
 
 async function wake() {
   pressHotkey();
+  if (!screen.queryByTestId("conversation-panel")) {
+    await userEvent.setup().click(await screen.findByTestId("ready-pill"));
+  }
   return await screen.findByTestId("conversation-panel");
 }
 
@@ -182,11 +185,14 @@ describe("SORA Dynamic Island shell", () => {
     expect(presencePosts("/api/v1/presence/dismiss")).toHaveLength(0);
   });
 
-  it("wakes from the keyboard shortcut into the expanded conversation and toggles back to hidden", async () => {
+  it("wakes into a compact island, expands on click, then hides from the shortcut", async () => {
     const { socket } = await bootApp();
     expect(FakeWebSocket.instances).toHaveLength(1);
 
     pressHotkey();
+    const readyPill = await screen.findByTestId("ready-pill");
+    expect(screen.getByTestId("island")).toHaveAttribute("data-expanded", "false");
+    await userEvent.setup().click(readyPill);
     const panel = await screen.findByTestId("conversation-panel");
     expect(socket).toBeTruthy();
     expect(panel).toHaveAttribute("data-agent-state", "activated");
@@ -198,10 +204,10 @@ describe("SORA Dynamic Island shell", () => {
     expect(screen.getByTestId("active-session-title")).toHaveTextContent("New session");
     expect(screen.getByTestId("connection-status")).toHaveAttribute("data-status", "online");
     expect(
-      screen.getByText(/Tasks are limited to approval-gated workspace file skills/),
+      screen.getByText(/Workspace tasks and selected Windows actions are available/),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/approval-gated tasks inside its own workspace/),
+      screen.getByText(/Workspace tasks and selected Windows actions are available/),
     ).toBeInTheDocument();
 
     const activations = presencePosts("/api/v1/presence/activate");
@@ -224,8 +230,11 @@ describe("SORA Dynamic Island shell", () => {
     emitState(socket, "dormant", { snapshot: true });
     expect(screen.queryByTestId("island")).not.toBeInTheDocument();
 
-    // ACTIVATED (snapshot, as sent on connect / reconnect).
+    // ACTIVATED starts as the compact, island-shaped ready surface.
     emitState(socket, "activated", { snapshot: true });
+    expect(await screen.findByTestId("ready-pill")).toBeInTheDocument();
+    expect(screen.getByTestId("island")).toHaveAttribute("data-expanded", "false");
+    await userEvent.setup().click(screen.getByTestId("ready-pill"));
     const conversation = await screen.findByTestId("conversation-panel");
     expect(conversation).toHaveAttribute("data-agent-state", "activated");
     expect(screen.getByTestId("island")).toHaveAttribute("data-state", "activated");
@@ -767,7 +776,7 @@ describe("SORA Dynamic Island shell", () => {
     expect(presencePosts("/api/v1/presence/dismiss")).toHaveLength(1);
   });
 
-  it("ignores wake and dismiss intents while SORA is busy and minimizes on Escape only when ready", async () => {
+  it("ignores wake and dismiss intents while SORA is busy and collapses the conversation on Escape", async () => {
     const { user, socket } = await bootApp();
     await wake();
     await sendMessage(user, "Take your time");
@@ -792,10 +801,9 @@ describe("SORA Dynamic Island shell", () => {
       expect(screen.getByRole("button", { name: "Minimize SORA" })).toBeEnabled(),
     );
     fireEvent.keyDown(window, { key: "Escape" });
-    await waitFor(() => expect(screen.queryByTestId("island")).not.toBeInTheDocument(), {
-      timeout: 3000,
-    });
-    expect(presencePosts("/api/v1/presence/dismiss")).toHaveLength(1);
+    expect(await screen.findByTestId("ready-pill")).toBeInTheDocument();
+    expect(screen.getByTestId("island")).toHaveAttribute("data-expanded", "false");
+    expect(presencePosts("/api/v1/presence/dismiss")).toHaveLength(0);
   });
 
   it("keeps the draft and reports the error when the core rejects a send", async () => {
